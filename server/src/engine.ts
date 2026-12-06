@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { Node } from "@ruby/prism";
+import { DiagnosticSeverity } from "vscode-languageserver/node";
 import { computeRelativePath, isRuleExcludedForFile } from "./config.js";
 import { parseDirectives } from "./directives.js";
 import {
@@ -169,8 +170,16 @@ export class LintEngine {
       }
     }
 
+    const syntaxOffenses: LintOffense[] = parsed.result.errors.map((error) => ({
+      code: "Lint/Syntax",
+      message: error.message,
+      severity: DiagnosticSeverity.Error,
+      startOffset: error.location.startOffset,
+      length: error.location.length,
+    }));
+
     if (rulesByNodeType.size === 0) {
-      return [];
+      return syntaxOffenses;
     }
 
     const directives = parseDirectives(parsed.result.comments, parsed.mapper);
@@ -253,11 +262,13 @@ export class LintEngine {
     }
 
     // Filter out offenses suppressed by inline `# rubocop:disable` directives
-    return rawOffenses.filter((offense) => {
+    const ruleOffenses = rawOffenses.filter((offense) => {
       const startLine = parsed.mapper.byteOffsetToPosition(
         offense.startOffset
       ).line;
       return !directives.isDisabled(offense.code, startLine);
     });
+
+    return [...syntaxOffenses, ...ruleOffenses];
   }
 }

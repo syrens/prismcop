@@ -159,4 +159,19 @@ describe("LintEngine (iterative stack visitor & fault isolation)", () => {
     const res = await lintSnippet(deepExpr, { rules: ALL_RULES });
     expect(res.offenses.map((o) => o.code)).toEqual(["Lint/Debugger"]);
   });
+
+  it("maps Prism parseResult.errors to Lint/Syntax Error offenses without crashing the rule runner", async () => {
+    const unclosed = "def new\n  samples\n  binding.pry\n";
+    const res = await lintSnippet(unclosed, { rules: ALL_RULES });
+
+    const syntaxOffenses = res.offenses.filter(
+      (o) => o.code === "Lint/Syntax"
+    );
+    expect(syntaxOffenses.length).toBeGreaterThan(0);
+    expect(syntaxOffenses[0]?.severity).toBe(DiagnosticSeverity.Error);
+    expect(syntaxOffenses[0]?.message.length).toBeGreaterThan(0);
+
+    // Fault-tolerant AST rules continue running alongside Lint/Syntax
+    expect(res.offenses.some((o) => o.code === "Lint/Debugger")).toBe(true);
+  });
 });
