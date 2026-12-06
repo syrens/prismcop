@@ -1,0 +1,105 @@
+{
+  "name": "prismcop",
+  "displayName": "PrismCop",
+  "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
+  "version": "0.1.0",
+  "publisher": "prismcop",
+  "license": "MIT",
+  "homepage": "https://github.com/syrens/prismcop#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/syrens/prismcop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/syrens/prismcop/issues"
+  },
+  "keywords": [
+    "ruby",
+    "rails",
+    "rubocop",
+    "prism",
+    "linter",
+    "wasm",
+    "static-analysis",
+    "quickfix"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:ruby"
+  ],
+  "main": "./dist/client/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "PrismCop",
+      "properties": {
+        "prismcop.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Enable or disable PrismCop real-time linting.",
+          "markdownDescription": "Enable or disable PrismCop real-time Ruby and Rails linting."
+        },
+        "prismcop.targetRubyVersion": {
+          "type": [
+            "string",
+            "number",
+            "null"
+          ],
+          "pattern": "^\\s*(?:ruby[- ])?\\d+\\.\\d+(?:\\.\\d+)?\\s*$",
+          "default": null,
+          "scope": "resource",
+          "description": "Explicit target Ruby version (e.g., 2.6, 3.2, 3.4). Leave null to auto-detect from .rubocop.yml, .ruby-version, .tool-versions, Gemfile.lock, or Gemfile.",
+          "markdownDescription": "Explicit target Ruby version (e.g., `2.6`, `3.2`, `3.4`). Leave `null` to auto-detect from `.rubocop.yml`, `.ruby-version`, `.tool-versions`, `Gemfile.lock`, or `Gemfile`."
+        },
+        "prismcop.fixAll.includeUnsafe": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Include unsafe (behavior-changing) quick-fixes when running SourceFixAll.",
+          "markdownDescription": "Include unsafe (behavior-changing) quick-fixes when running `source.fixAll`."
+        },
+        "prismcop.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Traces the communication between VS Code and the PrismCop language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@ruby/prism": "~2.1.0",
+    "js-yaml": "^4.1.0",
+    "minimatch": "^10.0.1",
+    "vscode-languageclient": "^9.0.1",
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.12"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
