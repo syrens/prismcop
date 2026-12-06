@@ -11,8 +11,6 @@ test/**
 esbuild.config.mjs
 tsconfig.json
 vitest.config.ts
-SPEC.md
-prismcop_audit_report.md
 dist/**/*.map
 *.vsix
 .DS_Store
