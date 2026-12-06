@@ -17,6 +17,7 @@
   "include": [
     "client/src/**/*.ts",
     "server/src/**/*.ts",
+    "cli/src/**/*.ts",
     "test/**/*.ts",
     "vitest.config.ts"
   ],

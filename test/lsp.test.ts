@@ -57,7 +57,7 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
       path.join(modernRoot, "app/models/user.rb")
     ).href;
 
-    const code = "user&.name";
+    const code = "# frozen_string_literal: true\nuser&.name";
 
     const legacyDiags = await manager.validateDocument(legacyUri, code, 1);
     const modernDiags = await manager.validateDocument(modernUri, code, 1);
@@ -118,7 +118,7 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
     // `untitled:Untitled-1` skips disk config lookup cleanly without crashing
     const untitledDiags = await singleFileManager.validateDocument(
       "untitled:Untitled-1",
-      "binding.pry\n",
+      "# frozen_string_literal: true\nbinding.pry\n",
       1
     );
     expect(untitledDiags.map((d) => d.code)).toEqual(["Lint/Debugger"]);
@@ -153,12 +153,12 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
 
     const afterUpgrade = await manager.validateDocument(
       fileUri,
-      "user&.name",
+      "# frozen_string_literal: true\nuser&.name",
       2
     );
     expect(afterUpgrade).toHaveLength(0);
 
-    const badCode = 'puts "debug"';
+    const badCode = '# frozen_string_literal: true\nputs "debug"';
     const beforeExclude = await manager.validateDocument(fileUri, badCode, 3);
     expect(beforeExclude.map((d) => d.code)).toEqual(["Rails/Output"]);
 
@@ -187,7 +187,11 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
     const manager = new WorkspaceManager();
     manager.setWorkspaceFolders([pathToFileURL(root).href]);
 
-    const diags = await manager.validateDocument(fileUri, 'puts "hi"', 1);
+    const diags = await manager.validateDocument(
+      fileUri,
+      '# frozen_string_literal: true\nputs "hi"',
+      1
+    );
     expect(diags).toHaveLength(1);
 
     manager.updateSettings({ enable: false });
@@ -247,6 +251,7 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
     ).href;
 
     const code = [
+      "# frozen_string_literal: true",
       "binding.pry",
       'puts "starting"',
       "data = YAML.load(raw)",
@@ -265,17 +270,20 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
       "SyntaxCompat/HashValueOmission",
     ]);
 
-    // QuickFix at line 2 only (YAML.load -> marked unsafe, non-preferred)
+    // QuickFix at line 3 only (YAML.load -> unsafe fix + Disable-line action)
     const quickFixes = manager.getCodeActions(
       fileUri,
-      { start: { line: 2, character: 7 }, end: { line: 2, character: 16 } },
+      { start: { line: 3, character: 7 }, end: { line: 3, character: 16 } },
       [CodeActionKind.QuickFix]
     );
-    expect(quickFixes).toHaveLength(1);
+    expect(quickFixes).toHaveLength(2);
     expect(quickFixes[0]?.title).toBe(
       "PrismCop: Fix Security/YAMLLoad (unsafe)"
     );
     expect(quickFixes[0]?.isPreferred).toBe(false);
+    expect(quickFixes[1]?.title).toBe(
+      "Disable Security/YAMLLoad for this line"
+    );
 
     // Default SourceFixAll includes ONLY the 2 safe fixes (Lint/Debugger + SyntaxCompat/HashValueOmission)
     const safeFixAll = manager.getCodeActions(
@@ -350,5 +358,64 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
       { startOffset: 8, endOffset: 11, newText: "CCC", safe: true },
     ]);
     expect(applied).toBe("AAA_CCC");
+  });
+
+  it("provides `Disable <Cop/Name> for this line` quick-fix, merges into existing comments, and skips Lint/Syntax (Phase 2)", async () => {
+    const root = createTempDir("prismcop-disable-line-");
+    mkdirSync(path.join(root, "app/models"), { recursive: true });
+    const fileUri = pathToFileURL(path.join(root, "app/models/item.rb")).href;
+
+    const code = [
+      "# frozen_string_literal: true",
+      "eval(raw)",
+      'puts "hi" # rubocop:disable Lint/Debugger',
+      "def unclosed",
+      "  samples",
+    ].join("\n");
+
+    const manager = new WorkspaceManager();
+    manager.setWorkspaceFolders([pathToFileURL(root).href]);
+    await manager.validateDocument(fileUri, code, 1);
+
+    // Line 1 (`eval(raw)` has no auto-fix, but gets `Disable Security/Eval for this line`)
+    const line1Actions = manager.getCodeActions(
+      fileUri,
+      { start: { line: 1, character: 0 }, end: { line: 1, character: 4 } },
+      [CodeActionKind.QuickFix]
+    );
+    const disableEval = line1Actions.find(
+      (a) => a.title === "Disable Security/Eval for this line"
+    );
+    expect(disableEval).toBeDefined();
+    const evalEdit = (
+      disableEval!.edit!.documentChanges![0] as TextDocumentEdit
+    ).edits[0]!;
+    expect(evalEdit.range.start).toEqual({ line: 1, character: 9 });
+    expect(evalEdit.newText).toBe(" # rubocop:disable Security/Eval");
+
+    // Line 2 (`puts "hi" # rubocop:disable Lint/Debugger`) merges `, Rails/Output` into existing disable comment
+    const line2Actions = manager.getCodeActions(
+      fileUri,
+      { start: { line: 2, character: 0 }, end: { line: 2, character: 4 } },
+      [CodeActionKind.QuickFix]
+    );
+    const disableOutput = line2Actions.find(
+      (a) => a.title === "Disable Rails/Output for this line"
+    );
+    expect(disableOutput).toBeDefined();
+    const outputEdit = (
+      disableOutput!.edit!.documentChanges![0] as TextDocumentEdit
+    ).edits[0]!;
+    expect(outputEdit.newText).toBe(", Rails/Output");
+
+    // Line 3..4 (`Lint/Syntax`) must NEVER offer a Disable-line action
+    const syntaxActions = manager.getCodeActions(
+      fileUri,
+      { start: { line: 3, character: 0 }, end: { line: 4, character: 9 } },
+      [CodeActionKind.QuickFix]
+    );
+    expect(
+      syntaxActions.some((a) => a.title.includes("Lint/Syntax"))
+    ).toBe(false);
   });
 });

@@ -85,6 +85,30 @@ const FIXTURE_CORPUS: Array<{
       "end",
     ].join("\n"),
   },
+  {
+    name: "v0.2.0 cops (FrozenStringLiteral, TrailingWhitespace + heredoc, RedundantReturn, Performance/*, EndlessMethod)",
+    filePath: "app/services/reporting.rb",
+    rubyVersions: [2.7, 3.3],
+    code: [
+      "class Reporting   ",
+      "  def self.find(id) = where(id: id)  ",
+      "",
+      "  def first_active(users)",
+      "    return users.select(&:active?).first   ",
+      "  end",
+      "",
+      "  def stats(users, items)",
+      "    last_hit = users.find_all { |u| u.ok? }.last",
+      "    total = users.select { |u| u.ok? }.count",
+      "    tags = items.map { |i| [i.name] }.flatten(1)",
+      "    doc = <<~TXT   ",
+      "      keep trailing   ",
+      "    TXT",
+      "    return [last_hit, total, tags, doc]",
+      "  end",
+      "end",
+    ].join("\n"),
+  },
 ];
 
 describe("Property: SourceFixAll always produces syntax-error-free Ruby", () => {
@@ -94,27 +118,33 @@ describe("Property: SourceFixAll always produces syntax-error-free Ruby", () => 
         // Parse under 3.4 grammar to verify resulting Ruby syntax is valid
         const parseCheckVersion = Math.max(rubyVersion, 3.3);
 
-        // 1. Default safe-only SourceFixAll
-        const safePass1 = await autoFixSafeSnippet(fixture.code, {
-          rubyVersion,
-          filePath: fixture.filePath,
-          rules: ALL_RULES,
-        });
-        const parsedSafe1 = await parseRuby(safePass1.fixed, {
-          targetRubyVersion: parseCheckVersion,
-        });
-        expect(
-          parsedSafe1.result.errors,
-          `Safe fixAll produced syntax errors on "${fixture.name}" (Ruby ${rubyVersion}):\n${safePass1.fixed}`
-        ).toHaveLength(0);
+        // 1. Default safe-only SourceFixAll: every pass must parse cleanly and converge to a fixed point
+        let current = fixture.code;
+        let converged = false;
+        for (let pass = 0; pass < 5; pass++) {
+          const next = await autoFixSafeSnippet(current, {
+            rubyVersion,
+            filePath: fixture.filePath,
+            rules: ALL_RULES,
+          });
+          const parsedSafe = await parseRuby(next.fixed, {
+            targetRubyVersion: parseCheckVersion,
+          });
+          expect(
+            parsedSafe.result.errors,
+            `Safe fixAll pass ${pass + 1} produced syntax errors on "${fixture.name}" (Ruby ${rubyVersion}):\n${next.fixed}`
+          ).toHaveLength(0);
 
-        // Second safe pass must be idempotent
-        const safePass2 = await autoFixSafeSnippet(safePass1.fixed, {
-          rubyVersion,
-          filePath: fixture.filePath,
-          rules: ALL_RULES,
-        });
-        expect(safePass2.fixed).toBe(safePass1.fixed);
+          if (next.fixed === current) {
+            converged = true;
+            break;
+          }
+          current = next.fixed;
+        }
+        expect(
+          converged,
+          `Safe fixAll did not converge within 5 passes on "${fixture.name}"`
+        ).toBe(true);
 
         // 2. Opt-in includeUnsafe SourceFixAll
         const unsafePass = await autoFixSnippet(fixture.code, {

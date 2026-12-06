@@ -39,6 +39,7 @@ export interface LintContext {
   nodeText: (node: {
     location: { startOffset: number; length: number };
   }) => string;
+  copOptions?: (code: string) => Record<string, unknown> | undefined;
 }
 
 export interface LintRule {
@@ -61,5 +62,6 @@ export interface WorkspaceConfig {
   severityOverrides: Map<string, DiagnosticSeverity>;
   copExcludePatterns?: Map<string, string[]>;
   copIncludePatterns?: Map<string, string[]>;
+  copOptions?: Map<string, Record<string, unknown>>;
   configDir?: string;
 }

@@ -7,11 +7,16 @@ docker-compose.yml
 node_modules/**
 client/**
 server/**
+cli/**
 test/**
 esbuild.config.mjs
 tsconfig.json
 vitest.config.ts
+SPEC*.md
+CODE-REVIEW-*.md
 dist/**/*.map
+dist/cli.js
+dist/prism.wasm
 *.vsix
 .DS_Store
 !assets/icon.png
