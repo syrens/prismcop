@@ -116,17 +116,19 @@ describe("SyntaxCompat/* rules", () => {
     expect(resRightward30.offenses).toHaveLength(0);
   });
 
-  it("SyntaxCompat/EndlessMethod flags `def foo = bar` on Ruby 2.7 but not 3.0+", async () => {
-    const endless = "def square(x) = x * x";
+  it("SyntaxCompat/EndlessMethod flags `def foo = bar` on Ruby 2.7 with safe auto-fix and allows on 3.0+", async () => {
+    const endless = "  def self.find(id) = where(id: id)";
     const normal = "def square(x)\n  x * x\nend";
 
-    const res27 = await lintSnippet(endless, {
+    const { fixed, result: res27 } = await autoFixSafeSnippet(endless, {
       rubyVersion: 2.7,
       rules: SYNTAX_COMPAT_RULES,
     });
     expect(res27.offenses.map((o) => o.code)).toEqual([
       "SyntaxCompat/EndlessMethod",
     ]);
+    expect(res27.offenses[0]?.fix?.safe).toBe(true);
+    expect(fixed).toBe("  def self.find(id)\n    where(id: id)\n  end");
 
     const resNormal27 = await lintSnippet(normal, {
       rubyVersion: 2.7,

@@ -80,4 +80,23 @@ describe("parseDirectives (# rubocop:disable / # rubocop:enable / # rubocop:todo
     expect(directives.isDisabled("Lint/Debugger", 0)).toBe(true);
     expect(directives.isDisabled("Lint/Debugger", 1)).toBe(false);
   });
+
+  it("supports # prismcop:disable / # prismcop:enable while keeping Lint/Syntax non-suppressible (Phase 1)", async () => {
+    const code = [
+      "# prismcop:disable Performance/Detect",
+      "users.select(&:ok?).first",
+      "# prismcop:enable Performance/Detect",
+      "users.select(&:ok?).first",
+      "binding.pry # prismcop:disable Lint/Debugger",
+      "def broken # prismcop:disable all, Lint/Syntax",
+    ].join("\n");
+
+    const { result, mapper } = await parseRuby(code);
+    const directives = parseDirectives(result.comments, mapper);
+
+    expect(directives.isDisabled("Performance/Detect", 1)).toBe(true);
+    expect(directives.isDisabled("Performance/Detect", 3)).toBe(false);
+    expect(directives.isDisabled("Lint/Debugger", 4)).toBe(true);
+    expect(directives.isDisabled("Lint/Syntax", 5)).toBe(false);
+  });
 });

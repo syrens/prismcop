@@ -155,7 +155,9 @@ describe("LintEngine (iterative stack visitor & fault isolation)", () => {
 
   it("handles deeply nested ASTs (10,000+ binary terms) without call stack overflow (M3)", async () => {
     const deepExpr =
-      "x = " + Array.from({ length: 10000 }, () => "a").join(" + ") + "\nbyebug\n";
+      "# frozen_string_literal: true\nx = " +
+      Array.from({ length: 10000 }, () => "a").join(" + ") +
+      "\nbyebug\n";
     const res = await lintSnippet(deepExpr, { rules: ALL_RULES });
     expect(res.offenses.map((o) => o.code)).toEqual(["Lint/Debugger"]);
   });

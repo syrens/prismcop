@@ -27,7 +27,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const configWatcher = vscode.workspace.createFileSystemWatcher(
-    "**/{.rubocop.yml,.rubocop_todo.yml,.ruby-version,.tool-versions,Gemfile,Gemfile.lock}"
+    "**/{.prismcop.yml,.rubocop.yml,.rubocop_todo.yml,.ruby-version,.tool-versions,Gemfile,Gemfile.lock}"
   );
   context.subscriptions.push(configWatcher);
 

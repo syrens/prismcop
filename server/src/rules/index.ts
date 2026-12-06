@@ -24,6 +24,15 @@ import { evalRule } from "./security/eval.js";
 import { marshalLoadRule } from "./security/marshalLoad.js";
 import { yamlLoadRule } from "./security/yamlLoad.js";
 
+import { trailingWhitespaceRule } from "./layout/trailingWhitespace.js";
+
+import { frozenStringLiteralCommentRule } from "./style/frozenStringLiteralComment.js";
+import { redundantReturnRule } from "./style/redundantReturn.js";
+
+import { performanceCountRule } from "./performance/count.js";
+import { performanceDetectRule } from "./performance/detect.js";
+import { performanceFlatMapRule } from "./performance/flatMap.js";
+
 export const SYNTAX_COMPAT_RULES: readonly LintRule[] = [
   safeNavigationRule,
   squigglyHeredocRule,
@@ -56,9 +65,25 @@ export const SECURITY_RULES: readonly LintRule[] = [
   marshalLoadRule,
 ];
 
+export const LAYOUT_RULES: readonly LintRule[] = [trailingWhitespaceRule];
+
+export const STYLE_RULES: readonly LintRule[] = [
+  frozenStringLiteralCommentRule,
+  redundantReturnRule,
+];
+
+export const PERFORMANCE_RULES: readonly LintRule[] = [
+  performanceDetectRule,
+  performanceCountRule,
+  performanceFlatMapRule,
+];
+
 export const ALL_RULES: readonly LintRule[] = [
   ...SYNTAX_COMPAT_RULES,
   ...LINT_RULES,
   ...RAILS_RULES,
   ...SECURITY_RULES,
+  ...LAYOUT_RULES,
+  ...STYLE_RULES,
+  ...PERFORMANCE_RULES,
 ];

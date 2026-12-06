@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -35,6 +35,9 @@
     "onLanguage:ruby"
   ],
   "main": "./dist/client/extension.js",
+  "bin": {
+    "prismcop": "./dist/cli.js"
+  },
   "contributes": {
     "configuration": {
       "title": "PrismCop",
@@ -64,6 +67,16 @@
           "scope": "resource",
           "description": "Include unsafe (behavior-changing) quick-fixes when running SourceFixAll.",
           "markdownDescription": "Include unsafe (behavior-changing) quick-fixes when running `source.fixAll`."
+        },
+        "prismcop.configPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "scope": "resource",
+          "description": "Optional explicit path to a .prismcop.yml or .rubocop.yml configuration file.",
+          "markdownDescription": "Optional explicit path to a `.prismcop.yml` or `.rubocop.yml` configuration file."
         },
         "prismcop.trace.server": {
           "type": "string",

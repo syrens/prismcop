@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-and-package:
-    name: Build, Test & Package VSIX
+    name: Build, Test, CLI Smoke Test & Package VSIX
     runs-on: ubuntu-latest
 
     steps:
@@ -33,10 +33,17 @@ jobs:
       - name: Run unit and property tests
         run: npm test
 
-      - name: Build bundle and verify prism.wasm
+      - name: Build bundles and verify WASM + CLI binary
         run: |
           npm run build
           test -f dist/server/prism.wasm
+          test -f dist/prism.wasm
+          test -x dist/cli.js
+
+      - name: Smoke-test CLI binary end-to-end
+        run: |
+          node dist/cli.js --version
+          node dist/cli.js --format github test/fixtures/
 
       - name: Package VSIX
         run: npx @vscode/vsce package --no-dependencies

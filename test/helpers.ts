@@ -35,6 +35,7 @@ export async function lintSnippet(
       options.config?.severityOverrides ?? new Map<string, DiagnosticSeverity>(),
     copExcludePatterns: options.config?.copExcludePatterns,
     copIncludePatterns: options.config?.copIncludePatterns,
+    copOptions: options.config?.copOptions,
     configDir: options.config?.configDir,
   };
 
