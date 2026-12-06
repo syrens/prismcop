@@ -46,6 +46,10 @@ function parseRawPrismCopSettings(raw: unknown): Partial<PrismCopSettings> {
         ? obj["targetRubyVersion"]
         : null,
     fixAllIncludeUnsafe: includeUnsafe,
+    configPath:
+      typeof obj["configPath"] === "string" && obj["configPath"].trim().length > 0
+        ? obj["configPath"].trim()
+        : null,
   };
 }
 

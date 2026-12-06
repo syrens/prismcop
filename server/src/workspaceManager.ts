@@ -26,6 +26,7 @@ export interface PrismCopSettings {
   enable: boolean;
   targetRubyVersion: string | number | null;
   fixAllIncludeUnsafe: boolean;
+  configPath: string | null;
 }
 
 export interface WorkspaceManagerOptions {
@@ -48,6 +49,7 @@ export interface ComputedValidation {
 const MAX_CONFIG_CACHE_ENTRIES = 128;
 
 const WATCHED_CONFIG_BASENAMES = new Set([
+  ".prismcop.yml",
   ".rubocop.yml",
   ".rubocop_todo.yml",
   ".ruby-version",
@@ -120,6 +122,7 @@ export class WorkspaceManager {
     enable: true,
     targetRubyVersion: null,
     fixAllIncludeUnsafe: false,
+    configPath: null,
   };
 
   constructor(
@@ -155,6 +158,10 @@ export class WorkspaceManager {
           : this.settings.targetRubyVersion,
       fixAllIncludeUnsafe:
         partial.fixAllIncludeUnsafe ?? this.settings.fixAllIncludeUnsafe,
+      configPath:
+        partial.configPath !== undefined
+          ? partial.configPath
+          : this.settings.configPath,
     };
     this.configCache.clear();
   }
@@ -174,6 +181,8 @@ export class WorkspaceManager {
           : base.targetRubyVersion,
       fixAllIncludeUnsafe:
         partial.fixAllIncludeUnsafe ?? base.fixAllIncludeUnsafe,
+      configPath:
+        partial.configPath !== undefined ? partial.configPath : base.configPath,
     });
     this.configCache.clear();
   }
@@ -230,6 +239,9 @@ export class WorkspaceManager {
       if (stopKey !== null && normalizePathKey(current) === stopKey) {
         return enclosing!;
       }
+      if (existsSync(path.join(current, ".git"))) {
+        return enclosing ?? current;
+      }
       const parent = path.dirname(current);
       if (parent === current) {
         break;
@@ -243,20 +255,24 @@ export class WorkspaceManager {
   getConfig(
     workspaceRoot: string,
     enclosingWorkspaceRoot?: string,
-    settingsOverride?: string | number | null
+    settingsOverride?: string | number | null,
+    configPath?: string | null
   ): WorkspaceConfig {
     const rootKey = normalizePathKey(workspaceRoot);
     const effectiveOverride =
       settingsOverride !== undefined
         ? settingsOverride
         : this.settings.targetRubyVersion;
-    const cacheKey = `${rootKey}::${String(effectiveOverride ?? "")}`;
+    const effectiveConfigPath =
+      configPath !== undefined ? configPath : this.settings.configPath;
+    const cacheKey = `${rootKey}::${String(effectiveOverride ?? "")}::${String(effectiveConfigPath ?? "")}`;
 
     const cached = this.configCache.get(cacheKey);
     if (cached) return cached;
 
     const loaded = loadWorkspaceConfig(workspaceRoot, effectiveOverride, {
       fallbackRoot: enclosingWorkspaceRoot,
+      configPath: effectiveConfigPath,
       onWarning: this.onWarning,
     });
 
@@ -356,7 +372,8 @@ export class WorkspaceManager {
     const config = this.getConfig(
       workspaceRoot,
       enclosing,
-      effectiveSettings.targetRubyVersion
+      effectiveSettings.targetRubyVersion,
+      effectiveSettings.configPath
     );
     const excluded = isFileExcluded(canonicalFile, workspaceRoot, config);
 

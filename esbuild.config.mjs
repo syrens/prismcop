@@ -1,5 +1,5 @@
 import * as esbuild from "esbuild";
-import { copyFileSync, mkdirSync, existsSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,22 +10,29 @@ const prismWasmSrc = path.resolve(
   __dirname,
   "node_modules/@ruby/prism/src/prism.wasm"
 );
-const prismWasmDest = path.resolve(__dirname, "dist/server/prism.wasm");
+const serverWasmDest = path.resolve(__dirname, "dist/server/prism.wasm");
+const cliWasmDest = path.resolve(__dirname, "dist/prism.wasm");
+const cliOutfile = path.resolve(__dirname, "dist/cli.js");
 
-/** @type {esbuild.Plugin} */
-const copyPrismWasmPlugin = {
-  name: "copy-prism-wasm",
-  setup(build) {
-    build.onEnd((result) => {
-      if (result.errors.length > 0) return;
-      if (!existsSync(prismWasmSrc)) {
-        throw new Error(`prism.wasm not found at ${prismWasmSrc}`);
-      }
-      mkdirSync(path.dirname(prismWasmDest), { recursive: true });
-      copyFileSync(prismWasmSrc, prismWasmDest);
-    });
-  },
-};
+function createCopyPrismWasmPlugin(destPath, makeExecutablePath) {
+  /** @type {esbuild.Plugin} */
+  return {
+    name: `copy-prism-wasm-${path.basename(path.dirname(destPath))}`,
+    setup(build) {
+      build.onEnd((result) => {
+        if (result.errors.length > 0) return;
+        if (!existsSync(prismWasmSrc)) {
+          throw new Error(`prism.wasm not found at ${prismWasmSrc}`);
+        }
+        mkdirSync(path.dirname(destPath), { recursive: true });
+        copyFileSync(prismWasmSrc, destPath);
+        if (makeExecutablePath && existsSync(makeExecutablePath)) {
+          chmodSync(makeExecutablePath, 0o755);
+        }
+      });
+    },
+  };
+}
 
 /** @type {esbuild.BuildOptions} */
 const clientConfig = {
@@ -60,21 +67,47 @@ const serverConfig = {
   define: {
     "import.meta.url": "__import_meta_url",
   },
-  plugins: [copyPrismWasmPlugin],
+  plugins: [createCopyPrismWasmPlugin(serverWasmDest)],
+};
+
+/** @type {esbuild.BuildOptions} */
+const cliConfig = {
+  entryPoints: [path.resolve(__dirname, "cli/src/index.ts")],
+  outfile: cliOutfile,
+  bundle: true,
+  platform: "node",
+  target: "node20",
+  format: "cjs",
+  keepNames: true,
+  sourcemap: true,
+  logLevel: "info",
+  banner: {
+    js: [
+      "#!/usr/bin/env node",
+      '(() => { const orig = process.emitWarning; process.emitWarning = function (warning, ...args) { const msg = typeof warning === "string" ? warning : warning && typeof warning.message === "string" ? warning.message : ""; const type = typeof args[0] === "string" ? args[0] : args[0] && typeof args[0] === "object" ? args[0].type : warning && warning.name; if (type === "ExperimentalWarning" && msg.includes("WASI")) return; return orig.call(this, warning, ...args); }; })();',
+      'const __import_meta_url = require("node:url").pathToFileURL(__filename).href;',
+    ].join("\n"),
+  },
+  define: {
+    "import.meta.url": "__import_meta_url",
+  },
+  plugins: [createCopyPrismWasmPlugin(cliWasmDest, cliOutfile)],
 };
 
 async function main() {
   if (isWatch) {
-    const [clientCtx, serverCtx] = await Promise.all([
+    const [clientCtx, serverCtx, cliCtx] = await Promise.all([
       esbuild.context(clientConfig),
       esbuild.context(serverConfig),
+      esbuild.context(cliConfig),
     ]);
-    await Promise.all([clientCtx.watch(), serverCtx.watch()]);
-    console.log("Watching client and server bundles...");
+    await Promise.all([clientCtx.watch(), serverCtx.watch(), cliCtx.watch()]);
+    console.log("Watching client, server, and CLI bundles...");
   } else {
     await Promise.all([
       esbuild.build(clientConfig),
       esbuild.build(serverConfig),
+      esbuild.build(cliConfig),
     ]);
   }
 }

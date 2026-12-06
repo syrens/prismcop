@@ -8,7 +8,7 @@ interface BlockDirectiveEvent {
   cops: Set<string>;
 }
 
-const DIRECTIVE_REGEX = /^#\s*rubocop:(disable|enable|todo)\s+(.+)$/;
+const DIRECTIVE_REGEX = /^#\s*(?:rubocop|prismcop):(disable|enable|todo)\s+(.+)$/;
 
 function parseCopList(rawList: string): Set<string> {
   // Strip optional `-- reason` explanation after cop names
@@ -45,6 +45,9 @@ export class DirectiveTracker {
    * inline directive on 0-based `line`.
    */
   isDisabled(code: string, line: number): boolean {
+    if (code === "Lint/Syntax") {
+      return false;
+    }
     const department = getDepartment(code);
     const inlineSet = this.singleLineDisables.get(line);
     if (

@@ -220,6 +220,7 @@ export class LintEngine {
       },
       nodeText: (node) =>
         parsed.mapper.sliceBytes(node.location.startOffset, node.location.length),
+      copOptions: (code) => config.copOptions?.get(code),
     };
 
     // Single-pass iterative pre-order walk over the Prism AST with ancestor tracking

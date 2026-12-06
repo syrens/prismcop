@@ -150,6 +150,38 @@ export function applyFixes(source: string, fixes: readonly FixEdit[]): string {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function buildDisableLineEdit(
+  mapper: SourceMapper,
+  line: number,
+  copCode: string
+): TextEdit {
+  const buf = mapper.buffer;
+  const lineStart = mapper.lineStartByte(line);
+  let lineEnd = lineStart;
+  while (lineEnd < buf.length && buf[lineEnd] !== 0x0a) {
+    lineEnd++;
+  }
+  const contentEnd =
+    lineEnd > lineStart && buf[lineEnd - 1] === 0x0d ? lineEnd - 1 : lineEnd;
+  const lineText = buf.subarray(lineStart, contentEnd).toString("utf8");
+
+  const existingMatch = lineText.match(
+    /(#\s*(?:rubocop|prismcop):(?:disable|todo)\s+[^#\r\n]*?)(\s+--.*)?$/
+  );
+
+  if (existingMatch && existingMatch.index !== undefined) {
+    const beforeReason = existingMatch[1]!.trimEnd();
+    const insertCharOffset = existingMatch.index + beforeReason.length;
+    const insertByteOffset =
+      lineStart + Buffer.byteLength(lineText.slice(0, insertCharOffset), "utf8");
+    const pos = mapper.byteOffsetToPosition(insertByteOffset);
+    return TextEdit.insert(pos, `, ${copCode}`);
+  }
+
+  const endPos = mapper.byteOffsetToPosition(contentEnd);
+  return TextEdit.insert(endPos, ` # rubocop:disable ${copCode}`);
+}
+
 /**
  * Stores pending auto-fixes per document URI + version and builds versioned LSP
  * CodeActions (`quickfix` and `source.fixAll`) with safe/unsafe tiers.
@@ -198,11 +230,10 @@ export class FixerStore {
     const includeUnsafe = options.includeUnsafeFixAll === true;
     const actions: CodeAction[] = [];
     const fixAllCandidates: FixEdit[] = [];
+    const seenDisableKeys = new Set<string>();
 
     for (const offense of offenses) {
-      if (!offense.fix) continue;
-
-      if (offense.fix.safe || includeUnsafe) {
+      if (offense.fix && (offense.fix.safe || includeUnsafe)) {
         fixAllCandidates.push(offense.fix);
       }
 
@@ -220,29 +251,55 @@ export class FixerStore {
         message: offense.message,
       };
 
-      const fixRange = mapper.byteRangeToLspRange(
-        offense.fix.startOffset,
-        offense.fix.endOffset - offense.fix.startOffset
-      );
+      if (offense.fix) {
+        const fixRange = mapper.byteRangeToLspRange(
+          offense.fix.startOffset,
+          offense.fix.endOffset - offense.fix.startOffset
+        );
 
-      const isSafe = offense.fix.safe;
-      const title = isSafe
-        ? `PrismCop: Fix ${offense.code}`
-        : `PrismCop: Fix ${offense.code} (unsafe)`;
+        const isSafe = offense.fix.safe;
+        const title = isSafe
+          ? `PrismCop: Fix ${offense.code}`
+          : `PrismCop: Fix ${offense.code} (unsafe)`;
 
-      actions.push({
-        title,
-        kind: CodeActionKind.QuickFix,
-        isPreferred: isSafe,
-        diagnostics: [diagnostic],
-        edit: {
-          documentChanges: [
-            TextDocumentEdit.create({ uri, version }, [
-              TextEdit.replace(fixRange, offense.fix.newText),
-            ]),
-          ],
-        },
-      });
+        actions.push({
+          title,
+          kind: CodeActionKind.QuickFix,
+          isPreferred: isSafe,
+          diagnostics: [diagnostic],
+          edit: {
+            documentChanges: [
+              TextDocumentEdit.create({ uri, version }, [
+                TextEdit.replace(fixRange, offense.fix.newText),
+              ]),
+            ],
+          },
+        });
+      }
+
+      // Universal inline disable quick-fix for every suppressible diagnostic (never Lint/Syntax)
+      if (offense.code !== "Lint/Syntax") {
+        const disableKey = `${offenseRange.start.line}:${offense.code}`;
+        if (!seenDisableKeys.has(disableKey)) {
+          seenDisableKeys.add(disableKey);
+          const disableEdit = buildDisableLineEdit(
+            mapper,
+            offenseRange.start.line,
+            offense.code
+          );
+          actions.push({
+            title: `Disable ${offense.code} for this line`,
+            kind: CodeActionKind.QuickFix,
+            isPreferred: false,
+            diagnostics: [diagnostic],
+            edit: {
+              documentChanges: [
+                TextDocumentEdit.create({ uri, version }, [disableEdit]),
+              ],
+            },
+          });
+        }
+      }
     }
 
     if (fixAllCandidates.length > 0) {
@@ -263,7 +320,10 @@ export class FixerStore {
           kind: CodeActionKind.SourceFixAll,
           edit: {
             documentChanges: [
-              TextDocumentEdit.create({ uri, version }, edits),
+              TextDocumentEdit.create(
+                { uri, version },
+                [...edits].reverse()
+              ),
             ],
           },
         });

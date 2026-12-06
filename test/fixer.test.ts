@@ -16,6 +16,7 @@ import { lintSnippet } from "./helpers.js";
 describe("FixerStore (versioned TextDocumentEdits & safe/unsafe tiers)", () => {
   it("separates safe vs unsafe fixes, attaches diagnostics, and emits versioned documentChanges (C1, H1, L4)", async () => {
     const code = [
+      "# frozen_string_literal: true",
       "  binding.pry",
       "  puts '🚀 hi'",
       "  data = YAML.load(raw)",
@@ -31,16 +32,29 @@ describe("FixerStore (versioned TextDocumentEdits & safe/unsafe tiers)", () => {
     const store = new FixerStore();
     store.set(uri, 7, parsed.mapper, offenses);
 
-    // Cursor spanning lines 0..1 (safe Lint/Debugger + unsafe Rails/Output)
+    // Cursor spanning lines 1..2 (safe Lint/Debugger + unsafe Rails/Output)
     const actions = store.buildCodeActions(uri, {
-      start: { line: 0, character: 0 },
-      end: { line: 1, character: 14 },
+      start: { line: 1, character: 0 },
+      end: { line: 2, character: 14 },
     });
 
-    const quickFixes = actions.filter((a) => a.kind === CodeActionKind.QuickFix);
+    const quickFixes = actions.filter(
+      (a) =>
+        a.kind === CodeActionKind.QuickFix &&
+        a.title.startsWith("PrismCop: Fix ")
+    );
+    const disableActions = actions.filter(
+      (a) =>
+        a.kind === CodeActionKind.QuickFix &&
+        a.title.startsWith("Disable ")
+    );
     const fixAll = actions.find((a) => a.kind === CodeActionKind.SourceFixAll);
 
     expect(quickFixes).toHaveLength(2);
+    expect(disableActions.map((a) => a.title)).toEqual([
+      "Disable Lint/Debugger for this line",
+      "Disable Rails/Output for this line",
+    ]);
 
     const debuggerFix = quickFixes.find((a) =>
       a.title.includes("Lint/Debugger")
@@ -64,7 +78,7 @@ describe("FixerStore (versioned TextDocumentEdits & safe/unsafe tiers)", () => {
     expect(fixAllDocEdit.textDocument).toEqual({ uri, version: 7 });
     expect(fixAllDocEdit.edits).toHaveLength(1);
 
-    // Opt-in includeUnsafeFixAll includes all 3 fixes
+    // Opt-in includeUnsafeFixAll includes all 3 fixes in reverse offset order (N1)
     const unsafeActions = store.buildCodeActions(
       uri,
       { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
@@ -76,6 +90,9 @@ describe("FixerStore (versioned TextDocumentEdits & safe/unsafe tiers)", () => {
     const unsafeDocEdit = unsafeFixAll.edit
       ?.documentChanges?.[0] as TextDocumentEdit;
     expect(unsafeDocEdit.edits).toHaveLength(3);
+    expect(unsafeDocEdit.edits[0]!.range.start.line).toBeGreaterThan(
+      unsafeDocEdit.edits[2]!.range.start.line
+    );
   });
 
   it("rejects duplicate zero-length insertions and skips child AST fixes inside rewritten ancestors", () => {

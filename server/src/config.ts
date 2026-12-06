@@ -11,10 +11,14 @@ export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = [
   "vendor/**",
   "node_modules/**",
   "tmp/**",
+  "log/**",
+  "db/schema.rb",
+  "bin/**",
   ".git/**",
 ];
 
 export const CONFIG_MARKER_FILES: readonly string[] = [
+  ".prismcop.yml",
   ".rubocop.yml",
   ".ruby-version",
   ".tool-versions",
@@ -38,6 +42,8 @@ const warnedConfigPaths = new Set<string>();
 
 export interface LoadWorkspaceConfigOptions {
   fallbackRoot?: string;
+  configPath?: string | null;
+  strictConfig?: boolean;
   onWarning?: (message: string) => void;
 }
 
@@ -287,11 +293,14 @@ function extractFallbackTargetRubyFromBrokenYaml(content: string): number | null
 function emitWarningOnce(
   yamlPath: string,
   message: string,
-  onWarning?: (msg: string) => void
+  onWarning?: (msg: string) => void,
+  strictConfig = false
 ): void {
-  const key = normalizePathKey(yamlPath);
-  if (warnedConfigPaths.has(key)) return;
-  warnedConfigPaths.add(key);
+  if (!strictConfig) {
+    const key = normalizePathKey(yamlPath);
+    if (warnedConfigPaths.has(key)) return;
+    warnedConfigPaths.add(key);
+  }
   if (onWarning) {
     onWarning(message);
   }
@@ -299,7 +308,8 @@ function emitWarningOnce(
 
 function loadSingleRubocopYamlFile(
   yamlPath: string,
-  onWarning?: (msg: string) => void
+  onWarning?: (msg: string) => void,
+  strictConfig = false
 ): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
   const content = safeReadFile(yamlPath);
   if (!content) return { parsed: null, fallbackRubyVersion: null };
@@ -307,11 +317,22 @@ function loadSingleRubocopYamlFile(
   try {
     const schema = buildRubyTolerantYamlSchema(content);
     const loaded = yaml.load(content, { schema });
-    if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
+    if (loaded === null || loaded === undefined) {
+      return { parsed: null, fallbackRubyVersion: null };
+    }
+    if (typeof loaded === "object" && !Array.isArray(loaded)) {
       return {
         parsed: loaded as Record<string, unknown>,
         fallbackRubyVersion: null,
       };
+    }
+    if (strictConfig) {
+      emitWarningOnce(
+        yamlPath,
+        `PrismCop: Failed to parse ${yamlPath} (expected a YAML mapping at root).`,
+        onWarning,
+        true
+      );
     }
     return { parsed: null, fallbackRubyVersion: null };
   } catch (err) {
@@ -319,7 +340,8 @@ function loadSingleRubocopYamlFile(
     emitWarningOnce(
       yamlPath,
       `PrismCop: Failed to parse ${yamlPath} (${detail}). Falling back to remaining version/config sources.`,
-      onWarning
+      onWarning,
+      strictConfig
     );
     return {
       parsed: null,
@@ -442,7 +464,8 @@ function loadRubocopYamlRecursive(
   yamlPath: string,
   rootConfigDir: string,
   visited: Set<string>,
-  onWarning?: (msg: string) => void
+  onWarning?: (msg: string) => void,
+  strictConfig = false
 ): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
   const visitKey = normalizePathKey(yamlPath);
   if (visited.has(visitKey)) {
@@ -452,7 +475,8 @@ function loadRubocopYamlRecursive(
 
   const { parsed, fallbackRubyVersion } = loadSingleRubocopYamlFile(
     yamlPath,
-    onWarning
+    onWarning,
+    strictConfig
   );
   if (!parsed) {
     return { parsed: null, fallbackRubyVersion };
@@ -482,7 +506,8 @@ function loadRubocopYamlRecursive(
       inheritedPath,
       rootConfigDir,
       visited,
-      onWarning
+      onWarning,
+      strictConfig
     );
     if (childLoaded.parsed) {
       accumulated = mergeRubocopObjects(accumulated, childLoaded.parsed);
@@ -495,17 +520,117 @@ function loadRubocopYamlRecursive(
   };
 }
 
+/**
+ * Walks upward from `startDir` (stopping at `stopDir`, a `.git` repository root,
+ * or filesystem root) to find the nearest `.prismcop.yml` or `.rubocop.yml` file.
+ */
+export function findConfigFile(
+  startDir: string,
+  stopDir?: string
+): string | null {
+  let current = canonicalizePath(startDir);
+  const stopKey = stopDir ? normalizePathKey(stopDir) : null;
+
+  while (true) {
+    const prismcopPath = path.join(current, ".prismcop.yml");
+    if (existsSync(prismcopPath)) return prismcopPath;
+
+    const rubocopPath = path.join(current, ".rubocop.yml");
+    if (existsSync(rubocopPath)) return rubocopPath;
+
+    if (
+      (stopKey !== null && normalizePathKey(current) === stopKey) ||
+      existsSync(path.join(current, ".git"))
+    ) {
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+
+  return null;
+}
+
+/**
+ * Walks upward from `startDir` to find the nearest project/config root containing
+ * any PrismCop/Ruby version marker (`.prismcop.yml`, `.rubocop.yml`, `.ruby-version`,
+ * `.tool-versions`, `Gemfile.lock`, `Gemfile`), stopping at `stopDir`, `.git` root,
+ * or filesystem root.
+ */
+export function findProjectRoot(
+  startDir: string,
+  stopDir?: string
+): string {
+  let current = canonicalizePath(startDir);
+  const stopKey = stopDir ? normalizePathKey(stopDir) : null;
+
+  while (true) {
+    for (const marker of CONFIG_MARKER_FILES) {
+      if (existsSync(path.join(current, marker))) {
+        return current;
+      }
+    }
+    if (
+      (stopKey !== null && normalizePathKey(current) === stopKey) ||
+      existsSync(path.join(current, ".git"))
+    ) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+
+  return stopDir ? canonicalizePath(stopDir) : canonicalizePath(startDir);
+}
+
+function resolveConfigFileInDir(
+  workspaceRoot: string,
+  explicitConfigPath?: string | null
+): string {
+  if (explicitConfigPath && explicitConfigPath.trim().length > 0) {
+    return path.isAbsolute(explicitConfigPath)
+      ? explicitConfigPath
+      : path.resolve(workspaceRoot, explicitConfigPath);
+  }
+  const prismcopYaml = path.join(workspaceRoot, ".prismcop.yml");
+  if (existsSync(prismcopYaml)) {
+    return prismcopYaml;
+  }
+  return path.join(workspaceRoot, ".rubocop.yml");
+}
+
 function parseRubocopYaml(
   workspaceRoot: string,
-  onWarning?: (msg: string) => void
-): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
-  const rootYaml = path.join(workspaceRoot, ".rubocop.yml");
-  return loadRubocopYamlRecursive(
-    rootYaml,
-    workspaceRoot,
-    new Set<string>(),
-    onWarning
+  onWarning?: (msg: string) => void,
+  explicitConfigPath?: string | null,
+  strictConfig = false
+): {
+  parsed: Record<string, unknown> | null;
+  fallbackRubyVersion: number | null;
+  configDir: string;
+} {
+  const rootYaml = resolveConfigFileInDir(workspaceRoot, explicitConfigPath);
+  const configDir = canonicalizePath(
+    explicitConfigPath ? path.dirname(rootYaml) : workspaceRoot
   );
+  const loaded = loadRubocopYamlRecursive(
+    rootYaml,
+    configDir,
+    new Set<string>(),
+    onWarning,
+    strictConfig
+  );
+  return {
+    parsed: loaded.parsed,
+    fallbackRubyVersion: loaded.fallbackRubyVersion,
+    configDir,
+  };
 }
 
 function readRubyVersionFile(workspaceRoot: string): number | null {
@@ -690,9 +815,15 @@ export function loadWorkspaceConfig(
   settingsOverride?: string | number | null,
   options?: LoadWorkspaceConfigOptions
 ): WorkspaceConfig {
-  const { parsed: rubocop, fallbackRubyVersion } = parseRubocopYaml(
+  const {
+    parsed: rubocop,
+    fallbackRubyVersion,
+    configDir,
+  } = parseRubocopYaml(
     workspaceRoot,
-    options?.onWarning
+    options?.onWarning,
+    options?.configPath,
+    options?.strictConfig === true
   );
   const targetRubyVersion = resolveTargetRubyVersion(
     workspaceRoot,
@@ -709,6 +840,7 @@ export function loadWorkspaceConfig(
   const severityOverrides = new Map<string, DiagnosticSeverity>();
   const copExcludePatterns = new Map<string, string[]>();
   const copIncludePatterns = new Map<string, string[]>();
+  const copOptions = new Map<string, Record<string, unknown>>();
 
   if (rubocop) {
     const allCops = rubocop["AllCops"];
@@ -725,6 +857,8 @@ export function loadWorkspaceConfig(
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
 
       const copConfig = value as Record<string, unknown>;
+      copOptions.set(key, copConfig);
+
       if (copConfig["Enabled"] === false) {
         disabledRules.add(key);
         enabledRules.delete(key);
@@ -759,7 +893,8 @@ export function loadWorkspaceConfig(
     severityOverrides,
     copExcludePatterns,
     copIncludePatterns,
-    configDir: canonicalizePath(workspaceRoot),
+    copOptions,
+    configDir,
   };
 }
 
@@ -793,9 +928,9 @@ export function isFileExcluded(
       }
     }
   } else {
-    // Also exclude files opened directly from external gem/vendor/node_modules/.git paths
+    // Also exclude files opened directly from external gem/vendor/node_modules/tmp/log/bin/.git paths
     const normalizedAbs = filePath.replace(/\\/g, "/");
-    if (/\/(?:vendor|node_modules|tmp|\.git)\//.test(normalizedAbs)) {
+    if (/\/(?:vendor|node_modules|tmp|log|bin|\.git)\//.test(normalizedAbs)) {
       return true;
     }
   }

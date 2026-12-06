@@ -13,6 +13,8 @@ import {
   canonicalizePath,
   computeRelativePath,
   DEFAULT_TARGET_RUBY_VERSION,
+  findConfigFile,
+  findProjectRoot,
   isFileExcluded,
   isRuleExcludedForFile,
   loadWorkspaceConfig,
@@ -351,5 +353,75 @@ describe("loadWorkspaceConfig & RuboCop compatibility (H6, M1)", () => {
     expect(
       computeRelativePath(upperRoot, canonicalizePath(unsavedViaSymlink), true)
     ).toBe("app/models/unsaved_model.rb");
+  });
+
+  it("prefers .prismcop.yml over .rubocop.yml, discovers configs upward, parses copOptions, and excludes default dirs (Phase 1)", () => {
+    const dir = createTempWorkspace({
+      ".prismcop.yml": [
+        "AllCops:",
+        "  TargetRubyVersion: 2.7",
+        "Style/FrozenStringLiteralComment:",
+        "  EnforcedStyle: never",
+      ].join("\n"),
+      ".rubocop.yml": "AllCops:\n  TargetRubyVersion: 3.2\n",
+      "app/models/user.rb": "class User; end\n",
+    });
+
+    const found = findConfigFile(path.join(dir, "app/models"), dir);
+    expect(found).toBe(path.join(canonicalizePath(dir), ".prismcop.yml"));
+
+    const config = loadWorkspaceConfig(dir);
+    expect(config.targetRubyVersion).toBe(2.7);
+    expect(
+      config.copOptions?.get("Style/FrozenStringLiteralComment")?.[
+        "EnforcedStyle"
+      ]
+    ).toBe("never");
+
+    // Expanded v0.2.0 default exclusions
+    expect(isFileExcluded(path.join(dir, "db/schema.rb"), dir, config)).toBe(
+      true
+    );
+    expect(
+      isFileExcluded(path.join(dir, "log/development.log"), dir, config)
+    ).toBe(true);
+    expect(isFileExcluded(path.join(dir, "bin/rails"), dir, config)).toBe(true);
+    expect(
+      isFileExcluded(path.join(dir, "app/models/user.rb"), dir, config)
+    ).toBe(false);
+  });
+
+  it("stops upward config traversal at .git root and reports strictConfig errors consistently (M4, M5)", () => {
+    const outer = createTempWorkspace({
+      ".rubocop.yml": "AllCops:\n  TargetRubyVersion: 2.1\n",
+      "repo/.git/HEAD": "ref: refs/heads/main\n",
+      "repo/app/models/user.rb": "class User; end\n",
+    });
+
+    const repoDir = path.join(outer, "repo");
+    const modelsDir = path.join(repoDir, "app/models");
+    // Must stop at repo/.git and NOT climb into outer/.rubocop.yml
+    expect(findConfigFile(modelsDir)).toBeNull();
+    expect(findProjectRoot(modelsDir)).toBe(canonicalizePath(repoDir));
+
+    // strictConfig reports non-mapping YAML roots and does not deduplicate across invocations
+    const badDir = createTempWorkspace({
+      "array.yml": "- item1\n- item2\n",
+    });
+    const w1: string[] = [];
+    const w2: string[] = [];
+    loadWorkspaceConfig(badDir, null, {
+      configPath: path.join(badDir, "array.yml"),
+      strictConfig: true,
+      onWarning: (m) => w1.push(m),
+    });
+    loadWorkspaceConfig(badDir, null, {
+      configPath: path.join(badDir, "array.yml"),
+      strictConfig: true,
+      onWarning: (m) => w2.push(m),
+    });
+    expect(w1).toHaveLength(1);
+    expect(w2).toHaveLength(1);
+    expect(w1[0]).toContain("expected a YAML mapping");
   });
 });

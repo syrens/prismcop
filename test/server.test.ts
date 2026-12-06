@@ -210,13 +210,18 @@ describe("LSP server lifecycle, stale-version re-lint & close-during-parse (C1, 
     await harness.initialize([folderUri]);
 
     // Open v1 and wait for initial lint
-    harness.openDoc(fileUri, 1, "x = YAML.load(a)\n");
+    harness.openDoc(
+      fileUri,
+      1,
+      "# frozen_string_literal: true\nx = YAML.load(a)\n"
+    );
     await new Promise((r) => setTimeout(r, 20));
     expect(harness.workspaceManager.hasDocumentVersion(fileUri, 1)).toBe(true);
 
     // User inserts a header comment (v2). Before the 25ms debounce timer fires,
     // request SourceFixAll immediately!
-    const v2Text = "# added header comment\nx = YAML.load(a)\n";
+    const v2Text =
+      "# frozen_string_literal: true\n# added header comment\nx = YAML.load(a)\n";
     harness.updateDoc(fileUri, 2, v2Text);
 
     const actions = await harness.requestCodeActions(fileUri, 0, [
@@ -226,8 +231,8 @@ describe("LSP server lifecycle, stale-version re-lint & close-during-parse (C1, 
 
     const docEdit = actions[0]?.edit?.documentChanges?.[0] as TextDocumentEdit;
     expect(docEdit.textDocument).toEqual({ uri: fileUri, version: 2 });
-    // Edit must target line 1 (NOT line 0's header comment!)
-    expect(docEdit.edits[0]?.range.start.line).toBe(1);
+    // Edit must target line 2 (NOT line 1's header comment!)
+    expect(docEdit.edits[0]?.range.start.line).toBe(2);
     expect(docEdit.edits[0]?.newText).toBe("safe_load");
 
     const lines = v2Text.split("\n");
@@ -238,7 +243,7 @@ describe("LSP server lifecycle, stale-version re-lint & close-during-parse (C1, 
       edit.newText +
       targetLine.slice(edit.range.end.character);
     expect(lines.join("\n")).toBe(
-      "# added header comment\nx = YAML.safe_load(a)\n"
+      "# frozen_string_literal: true\n# added header comment\nx = YAML.safe_load(a)\n"
     );
 
     harness.shutdown();
@@ -306,7 +311,11 @@ describe("LSP server lifecycle, stale-version re-lint & close-during-parse (C1, 
 
     // Flip loader to succeed and trigger another edit -> server recovers cleanly
     shouldFail = false;
-    harness.updateDoc(fileUri, 3, "binding.pry\n");
+    harness.updateDoc(
+      fileUri,
+      3,
+      "# frozen_string_literal: true\nbinding.pry\n"
+    );
     await new Promise((r) => setTimeout(r, 50));
 
     const lastPublished =
