@@ -208,6 +208,33 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
       })
     ).toHaveLength(0);
   });
+
+  it("emits LSP Lint/Syntax Error diagnostics for unclosed Ruby syntax without crashing rules", async () => {
+    const root = createTempDir("prismcop-syntax-");
+    mkdirSync(path.join(root, "app/controllers"), { recursive: true });
+    const fileUri = pathToFileURL(
+      path.join(root, "app/controllers/samples_controller.rb")
+    ).href;
+
+    const manager = new WorkspaceManager();
+    manager.setWorkspaceFolders([pathToFileURL(root).href]);
+
+    const diagnostics = await manager.validateDocument(
+      fileUri,
+      "def new\n  samples",
+      1
+    );
+
+    const syntaxDiags = diagnostics.filter((d) => d.code === "Lint/Syntax");
+    expect(syntaxDiags.length).toBeGreaterThan(0);
+    expect(syntaxDiags[0]).toMatchObject({
+      severity: DiagnosticSeverity.Error,
+      source: "PrismCop",
+      code: "Lint/Syntax",
+    });
+    expect(syntaxDiags[0]?.message.length).toBeGreaterThan(0);
+    expect(syntaxDiags[0]?.range.start.line).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {

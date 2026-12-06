@@ -2,6 +2,11 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.1.2] - 2026-12-06
+
+### Added
+- Real-time Ruby syntax error diagnostics (`Lint/Syntax`) mapped directly from `@ruby/prism` `parseResult.errors` (including unclosed `def`, class, module, and block definitions) while keeping fault-tolerant rule execution intact.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added
