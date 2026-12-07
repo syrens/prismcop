@@ -1,3 +1,4 @@
+import type { Node } from "@ruby/prism";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
 import type { LintRule } from "../../types.js";
 import { isVoidStatementContext } from "./arHelpers.js";
@@ -122,23 +123,43 @@ function isExcludedReceiver(rawReceiver: any): boolean {
   return false;
 }
 
+function isInsidePredicateDef(ancestors: readonly Node[]): boolean {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const anc = ancestors[i]!;
+    if (anc.constructor.name === "DefNode") {
+      const name = (anc as unknown as { name?: string }).name ?? "";
+      return name.endsWith("?");
+    }
+  }
+  return false;
+}
+
 export const saveBangRule: LintRule = {
   code: "Rails/SaveBang",
   description:
     "Flags unchecked `.save`, `.create`, and `.update` calls when their return value is discarded in void context.",
   defaultSeverity: DiagnosticSeverity.Warning,
+  docSlug: "rails/save_bang",
+  defaultInclude: [
+    "app/services/**/*.rb",
+    "app/jobs/**/*.rb",
+    "app/workers/**/*.rb",
+    "app/operations/**/*.rb",
+  ],
   nodeTypes: ["CallNode"],
   check(node, ctx) {
     if (node.receiver === null) return;
     if (node.block !== null) return;
     if (!SAVE_METHODS.has(node.name)) return;
+    if (node.name === "update" && node.arguments_ === null) return;
     if (!node.messageLoc) return;
     if (isExcludedReceiver(node.receiver)) return;
+    if (isInsidePredicateDef(ctx.ancestors)) return;
     if (!isVoidStatementContext(node, ctx.ancestors)) return;
 
     ctx.report({
       code: this.code,
-      message: `Use \`${node.name}!\` instead of \`${node.name}\` when the return value is not checked.`,
+      message: `Use \`${node.name}!\` instead of \`${node.name}\` in services/jobs so validation failures raise an exception instead of failing silently.`,
       severity: this.defaultSeverity,
       startOffset: node.messageLoc.startOffset,
       length: node.messageLoc.length,

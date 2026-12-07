@@ -43,6 +43,7 @@ const warnedConfigPaths = new Set<string>();
 export interface LoadWorkspaceConfigOptions {
   fallbackRoot?: string;
   configPath?: string | null;
+  targetRailsVersion?: string | number | null;
   strictConfig?: boolean;
   onWarning?: (message: string) => void;
 }
@@ -699,6 +700,107 @@ function readFilesRubyVersionInDir(dir: string): number | null {
   return null;
 }
 
+function readGemfileLockRailsVersion(workspaceRoot: string): number | null {
+  const content = safeReadFile(path.join(workspaceRoot, "Gemfile.lock"));
+  if (!content) return null;
+
+  // Match pinned spec versions in GEM -> specs: (e.g. `    rails (7.1.3.2)`)
+  for (const gemName of ["rails", "railties", "activerecord"]) {
+    const match = content.match(
+      new RegExp(`^[ \\t]{4}${gemName} \\(([^)\\r\\n]+)\\)`, "m")
+    );
+    if (match?.[1]) {
+      const parsed = parseRubyVersion(match[1]);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
+}
+
+function readGemfileRailsVersion(workspaceRoot: string): number | null {
+  const content = safeReadFile(path.join(workspaceRoot, "Gemfile"));
+  if (!content) return null;
+
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("#")) continue;
+    const match = trimmed.match(
+      /^gem(?:\s+|\s*\(\s*)["'](?:rails|railties|activerecord)["']\s*,\s*["']([^"']+)["']/
+    );
+    if (match?.[1]) {
+      const parsed = parseRubyVersion(match[1]);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
+}
+
+function readFilesRailsVersionInDir(dir: string): number | null {
+  const fromLock = readGemfileLockRailsVersion(dir);
+  if (fromLock !== null) return fromLock;
+  return readGemfileRailsVersion(dir);
+}
+
+/**
+ * Resolves TargetRailsVersion (`3.2` through `8.x`) in priority order:
+ * 1. Explicit setting / CLI override (`targetRailsVersion`)
+ * 2. `.prismcop.yml` / `.rubocop.yml` -> `AllCops.TargetRailsVersion`
+ * 3. `Gemfile.lock` (`rails` / `railties` / `activerecord`) -> `Gemfile`
+ * 4. Optional parent fallback root
+ * Returns `null` when no Rails version can be detected.
+ */
+export function resolveTargetRailsVersion(
+  workspaceRoot: string,
+  settingsOverride?: string | number | null,
+  parsedRubocop?: Record<string, unknown> | null,
+  fallbackRoot?: string
+): number | null {
+  const fromSetting = parseRubyVersion(settingsOverride);
+  if (fromSetting !== null) return fromSetting;
+
+  let rubocop = parsedRubocop;
+  if (rubocop === undefined) {
+    rubocop = parseRubocopYaml(workspaceRoot).parsed;
+  }
+
+  if (rubocop) {
+    const allCops = rubocop["AllCops"];
+    if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
+      const target = (allCops as Record<string, unknown>)["TargetRailsVersion"];
+      if (typeof target === "string" || typeof target === "number") {
+        const fromRubocop = parseRubyVersion(target);
+        if (fromRubocop !== null) return fromRubocop;
+      }
+    }
+  }
+
+  const fromRootFiles = readFilesRailsVersionInDir(workspaceRoot);
+  if (fromRootFiles !== null) return fromRootFiles;
+
+  if (
+    fallbackRoot &&
+    normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
+  ) {
+    const parentRubocop = parseRubocopYaml(fallbackRoot).parsed;
+    if (parentRubocop) {
+      const allCops = parentRubocop["AllCops"];
+      if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
+        const target = (allCops as Record<string, unknown>)[
+          "TargetRailsVersion"
+        ];
+        if (typeof target === "string" || typeof target === "number") {
+          const v = parseRubyVersion(target);
+          if (v !== null) return v;
+        }
+      }
+    }
+    const fromFallbackFiles = readFilesRailsVersionInDir(fallbackRoot);
+    if (fromFallbackFiles !== null) return fromFallbackFiles;
+  }
+
+  return null;
+}
+
 function mapRubocopSeverity(raw: unknown): DiagnosticSeverity | null {
   if (typeof raw !== "string") return null;
   switch (raw.toLowerCase()) {
@@ -832,6 +934,12 @@ export function loadWorkspaceConfig(
     fallbackRubyVersion,
     options?.fallbackRoot
   );
+  const targetRailsVersion = resolveTargetRailsVersion(
+    workspaceRoot,
+    options?.targetRailsVersion,
+    rubocop,
+    options?.fallbackRoot
+  );
 
   const excludePatterns: string[] = [];
   const excludeRegexps: RegExp[] = [];
@@ -886,6 +994,7 @@ export function loadWorkspaceConfig(
 
   return {
     targetRubyVersion,
+    targetRailsVersion,
     excludePatterns,
     excludeRegexps,
     disabledRules,
@@ -953,14 +1062,21 @@ export function isFileExcluded(
   return false;
 }
 
+export interface RulePathDefaults {
+  defaultInclude?: readonly string[];
+  defaultExclude?: readonly string[];
+}
+
 /**
  * Checks whether a specific rule is excluded for `relativePath` via per-cop or
- * department-level `Exclude` / `Include` globs in `.rubocop.yml`.
+ * department-level `Exclude` / `Include` globs in `.prismcop.yml` / `.rubocop.yml`,
+ * falling back to rule-level `defaultInclude` / `defaultExclude` globs.
  */
 export function isRuleExcludedForFile(
   ruleCode: string,
   relativePath: string,
-  config: WorkspaceConfig
+  config: WorkspaceConfig,
+  ruleDefaults?: RulePathDefaults
 ): boolean {
   if (!relativePath || relativePath.startsWith("..")) return false;
 
@@ -985,10 +1101,26 @@ export function isRuleExcludedForFile(
   }
 
   const copIncludes = config.copIncludePatterns?.get(ruleCode);
+  if (copIncludes && copIncludes.length > 0) {
+    if (!copIncludes.some((p) => matchesGlobPattern(relativePath, p))) {
+      return true;
+    }
+    return false;
+  }
+
+  const defaultExcludes = ruleDefaults?.defaultExclude;
   if (
-    copIncludes &&
-    copIncludes.length > 0 &&
-    !copIncludes.some((p) => matchesGlobPattern(relativePath, p))
+    defaultExcludes &&
+    defaultExcludes.some((p) => matchesGlobPattern(relativePath, p))
+  ) {
+    return true;
+  }
+
+  const defaultIncludes = ruleDefaults?.defaultInclude;
+  if (
+    defaultIncludes &&
+    defaultIncludes.length > 0 &&
+    !defaultIncludes.some((p) => matchesGlobPattern(relativePath, p))
   ) {
     return true;
   }

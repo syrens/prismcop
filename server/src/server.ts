@@ -40,10 +40,22 @@ function parseRawPrismCopSettings(raw: unknown): Partial<PrismCopSettings> {
 
   return {
     enable: typeof obj["enable"] === "boolean" ? obj["enable"] : true,
+    autocorrect:
+      typeof obj["autocorrect"] === "boolean" ? obj["autocorrect"] : true,
+    safeAutocorrect:
+      typeof obj["safeAutocorrect"] === "boolean"
+        ? obj["safeAutocorrect"]
+        : true,
+    lintMode: typeof obj["lintMode"] === "boolean" ? obj["lintMode"] : false,
     targetRubyVersion:
       typeof obj["targetRubyVersion"] === "string" ||
       typeof obj["targetRubyVersion"] === "number"
         ? obj["targetRubyVersion"]
+        : null,
+    targetRailsVersion:
+      typeof obj["targetRailsVersion"] === "string" ||
+      typeof obj["targetRailsVersion"] === "number"
+        ? obj["targetRailsVersion"]
         : null,
     fixAllIncludeUnsafe: includeUnsafe,
     configPath:
@@ -210,7 +222,14 @@ export function registerServerHandlers(
 
     const result: InitializeResult = {
       capabilities: {
-        textDocumentSync: TextDocumentSyncKind.Incremental,
+        textDocumentSync: {
+          openClose: true,
+          change: TextDocumentSyncKind.Incremental,
+          willSaveWaitUntil: true,
+          save: { includeText: false },
+        },
+        documentFormattingProvider: true,
+        documentSymbolProvider: true,
         codeActionProvider: {
           codeActionKinds: [
             CodeActionKind.QuickFix,
@@ -286,6 +305,36 @@ export function registerServerHandlers(
     scheduleValidation(event.document, false);
   });
 
+  if (typeof documents.onWillSaveWaitUntil === "function") {
+    documents.onWillSaveWaitUntil(async (event) => {
+      const doc = event.document;
+      try {
+        const edits = await workspaceManager.getWillSaveEdits(
+          doc.uri,
+          doc.getText()
+        );
+        hasShownPrismLoadError = false;
+        return edits;
+      } catch (err) {
+        if (!getPrismParserSync()) {
+          notifyPrismFailureOnce(err);
+        }
+        connection.console.error(
+          `PrismCop failed to auto-correct ${doc.uri} on save: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return [];
+      }
+    });
+  }
+
+  if (typeof documents.onDidSave === "function") {
+    documents.onDidSave((event) => {
+      scheduleValidation(event.document, true);
+    });
+  }
+
   documents.onDidClose((event) => {
     const uri = event.document.uri;
     cancelPendingValidation(uri);
@@ -327,6 +376,55 @@ export function registerServerHandlers(
       params.context.only,
       { version: latestDoc.version, text: latestDoc.getText() }
     );
+  });
+
+  if (typeof connection.onDocumentFormatting === "function") {
+    connection.onDocumentFormatting(async (params) => {
+      const uri = params.textDocument.uri;
+      const doc = documents.get(uri);
+      if (!doc) return [];
+
+      try {
+        const edits = await workspaceManager.formatDocument(uri, doc.getText());
+        hasShownPrismLoadError = false;
+        return edits;
+      } catch (err) {
+        if (!getPrismParserSync()) {
+          notifyPrismFailureOnce(err);
+        }
+        connection.console.error(
+          `PrismCop failed to format ${uri}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return [];
+      }
+    });
+  }
+
+  connection.onDocumentSymbol(async (params) => {
+    const uri = params.textDocument.uri;
+    const doc = documents.get(uri);
+    if (!doc) return [];
+
+    try {
+      const symbols = await workspaceManager.getDocumentSymbols(uri, {
+        version: doc.version,
+        text: doc.getText(),
+      });
+      hasShownPrismLoadError = false;
+      return symbols;
+    } catch (err) {
+      if (!getPrismParserSync()) {
+        notifyPrismFailureOnce(err);
+      }
+      connection.console.error(
+        `PrismCop failed to build document symbols for ${uri}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      return [];
+    }
   });
 
   function dispose(): void {

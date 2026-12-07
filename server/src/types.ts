@@ -27,13 +27,19 @@ export interface LintOffense {
   fix?: FixEdit;
 }
 
+export interface PrismCommentToken {
+  location: { startOffset: number; length: number };
+}
+
 export interface LintContext {
   source: string;
   buffer: Buffer;
+  comments?: readonly PrismCommentToken[];
   filePath: string;
   relativePath: string;
   workspaceRoot?: string;
   targetRubyVersion: number; // e.g., 2.1, 2.6, 3.0, 3.2, 3.4
+  targetRailsVersion?: number | null; // e.g., 3.2, 5.2, 7.1, 8.0
   ancestors: readonly Node[];
   report: (offense: LintOffense) => void;
   nodeText: (node: {
@@ -46,8 +52,13 @@ export interface LintRule {
   code: string;
   description: string;
   defaultSeverity: DiagnosticSeverity;
+  docSlug?: string;
   minRubyVersion?: number;
   maxRubyVersion?: number;
+  minRailsVersion?: number;
+  maxRailsVersion?: number;
+  defaultInclude?: readonly string[];
+  defaultExclude?: readonly string[];
   nodeTypes: string[]; // Prism AST node names, e.g., ["CallNode"]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   check: (node: any, context: LintContext) => void;
@@ -55,6 +66,7 @@ export interface LintRule {
 
 export interface WorkspaceConfig {
   targetRubyVersion: number;
+  targetRailsVersion?: number | null;
   excludePatterns: string[];
   excludeRegexps?: RegExp[];
   disabledRules: Set<string>;
@@ -64,4 +76,5 @@ export interface WorkspaceConfig {
   copIncludePatterns?: Map<string, string[]>;
   copOptions?: Map<string, Record<string, unknown>>;
   configDir?: string;
+  lintMode?: boolean;
 }

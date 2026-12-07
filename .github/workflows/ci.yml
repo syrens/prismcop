@@ -38,12 +38,13 @@ jobs:
           npm run build
           test -f dist/server/prism.wasm
           test -f dist/prism.wasm
+          test -f dist/cli-worker.js
           test -x dist/cli.js
 
       - name: Smoke-test CLI binary end-to-end
         run: |
           node dist/cli.js --version
-          node dist/cli.js --format github test/fixtures/
+          node dist/cli.js --no-cache --format github test/fixtures/
 
       - name: Package VSIX
         run: npx @vscode/vsce package --no-dependencies

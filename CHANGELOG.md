@@ -2,6 +2,33 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.0] - 2026-12-06
+
+### Added
+- **Save-Time Code Analyzer, Formatter & Live Status Bar (RuboCop LSP Parity):**
+  - Added `prismcop.autocorrect` (default `true`, runs multi-pass auto-corrections on save via `willSaveWaitUntil`), `prismcop.safeAutocorrect` (default `true`, safe-only `-a` vs. all `-A` fixes), and `prismcop.lintMode` (default `false`, runs only `Lint/*` and `Security/*` cops).
+  - Implemented LSP `textDocument/formatting` (`onDocumentFormatting`) for **Format Document** and `editor.formatOnSave`.
+  - Added a live Status Bar indicator (`PrismCop: ✓` / `PrismCop: ⚠ N`) in the VS Code/Antigravity client updating immediately on open, edit, and save.
+- **Full 11-Department Coverage & Version-Gated Engine (58 Total Cops, Zero New Dependencies):**
+  - **Version Gating:** Added `TargetRailsVersion` (`3.2`–`8.x`) auto-detection (`prismcop.targetRailsVersion`, `--target-rails-version`, `.prismcop.yml`/`.rubocop.yml`, `Gemfile.lock`, `Gemfile`) alongside `TargetRubyVersion` (`2.1`–`3.4+`), `minRailsVersion` gating in `LintEngine` (with `--only` override), and silent tolerance of unknown third-party `.rubocop.yml` keys (`RSpec/*`, `FactoryBot/*`, etc.).
+  - **Naming (`Naming/*`):** `Naming/MethodName`, `Naming/ClassAndModuleCamelCase`, `Naming/ConstantName`, and `Naming/PredicatePrefix`.
+  - **Bundler & Gemspec:** `Bundler/DuplicatedGem` and `Gemspec/RequiredRubyVersion`.
+  - **Metrics:** `Metrics/CyclomaticComplexity` (configurable `Max`, default `10`).
+  - **Save-Time Unused Code & Layout:** `Lint/UnusedMethodArgument` (safe `_` prefix on positional/rest/block params), `Lint/UnusedBlockArgument` (safe `_` prefix), `Lint/UselessAssignment`, `Lint/UnreachableCode`, `Lint/Void`, `Layout/TrailingEmptyLines` (safe final newline normalization), `Style/HashSyntax` (safe `:foo => bar` → `foo: bar`), and `Style/GuardClause`.
+  - **Junior-Dev Guardrails:** `Lint/SuppressedException`, `Lint/DuplicateMethods`, `Lint/PredicateReturn`, `Rails/HasManyOrHasOneDependent` (default `app/models/**`, exempts `through:`), `Rails/EnumHash` (`minRailsVersion: 4.1`), `Rails/Blank` (safe `!x.present?` → `x.blank?`), and `Rails/Present` (safe `!x.blank?` → `x.present?`).
+  - **Documentation:** `Style/Documentation` and `Style/DocumentationMethod` (scoped by default to `app/services/**`, `app/operations/**`, and `app/queries/**`; exempts `initialize`).
+  - **Security:** `Rails/OutputSafety`, `Rails/PermitAllParameters` (`minRailsVersion: 4.0`), `Security/Open`, and enhanced `Security/Eval` (catching dynamic `instance_eval` / `class_eval` / `binding.eval` while allowing block forms).
+  - **Rails Query & Performance:** `Rails/WhereExists` (safe auto-fix for Hash/Array `.where(...).exists?` → `.exists?(...)`), enhanced `Rails/FindEach` (safe auto-fix for `.all.each` → `.find_each`), and enhanced `Rails/Pluck` (supporting `.map(&:attr)` and `.map { |x| x.attr }` on ActiveRecord scopes).
+  - **Rails Correctness & Maintainability:** `Rails/SkipsModelValidations`, `Rails/TimeZone` (safe `Time.current` / `Date.current` / `Time.zone.parse` auto-fixes), `Rails/EnvironmentVariableAccess`, and refined `Rails/SaveBang` (default-scoped to services, jobs, workers, and operations).
+- **Educational `codeDescription` Links & Bad-vs-Good Guides:** Added `docSlug` rule metadata, attached clickable LSP `Diagnostic.codeDescription.href` URLs, and published 37 concise **Why This Matters / Bad / Good** guides under `docs/cops/`.
+- **Zero-Dependency Document Symbol Outline (`textDocument/documentSymbol`):** Implemented AST-based Outline & Breadcrumbs navigation in `server/src/symbols.ts` covering modules, classes (with superclass details), instance/singleton methods (with parameter signatures), and Rails DSL declarations (`scope`, `before_action`, `after_action`, `around_action`, `has_many`, `has_one`, `belongs_to`, `validates`, `validate`), reusing cached Prism ASTs.
+- **Zero-Dependency CLI Cache & Multi-Core Parallelism:**
+  - Added SHA-256 content-hash caching (`cli/src/cache.ts`, `.prismcop_cache`) keyed on PrismCop version, canonicalized effective config, relative path, and file content, with `--cache` / `--no-cache` and `--cache-file <path>` flags (automatically bypassed for `-a` and `--stdin`).
+  - Added multi-core `node:worker_threads` parallel execution (`cli/src/worker.ts`, `dist/cli-worker.js`) auto-activating up to `min(CPUs, 8)` workers at `>= 32` uncached files (override with `--parallel <n>` or `--parallel 1` to disable).
+
+### Fixed
+- Hardened config discovery (stopping upward traversal at `.git` boundaries), per-subproject CLI config resolution, strict malformed YAML exit code `2`, multibyte UTF-8 offset handling in `Style/FrozenStringLiteralComment`, `Performance/Detect` `.last` rewrite safety (`reverse_each.detect`, unsafe), multi-pass CLI auto-correct convergence, tab-aligned caret frames, heredoc opening-line trailing whitespace detection, and WASI `ExperimentalWarning` suppression in bundled CLI and worker threads.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

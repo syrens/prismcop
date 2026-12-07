@@ -156,6 +156,7 @@ export const debuggerRule: LintRule = {
   description:
     "Flags leftover debugger calls (binding.pry, binding.irb, byebug, debugger, save_and_open_page).",
   defaultSeverity: DiagnosticSeverity.Warning,
+  docSlug: "lint/debugger",
   nodeTypes: ["CallNode"],
   check(node, ctx) {
     let matched = false;

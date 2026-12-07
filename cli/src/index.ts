@@ -22,13 +22,13 @@ import {
   applyFixes,
   selectNonOverlappingFixes,
 } from "../../server/src/fixer.js";
-import type { SourceMapper } from "../../server/src/parser.js";
-import { ALL_RULES } from "../../server/src/rules/index.js";
-import type {
-  LintOffense,
-  LintRule,
-  WorkspaceConfig,
-} from "../../server/src/types.js";
+import type { WorkspaceConfig } from "../../server/src/types.js";
+import {
+  computeFileCacheHash,
+  DEFAULT_CACHE_FILENAME,
+  PrismCopCache,
+  serializeEffectiveConfig,
+} from "./cache.js";
 import { formatGitHub } from "./formatters/github.js";
 import { formatJson } from "./formatters/json.js";
 import { formatText } from "./formatters/text.js";
@@ -38,9 +38,17 @@ import {
   type CliOffense,
   type CliRunReport,
   type CliSeverity,
-  diagnosticSeverityToCli,
   severityRank,
 } from "./types.js";
+import {
+  defaultWorkerCount,
+  matchesCopFilter,
+  PARALLEL_FILE_THRESHOLD,
+  runWorkerPool,
+  selectRules,
+  toCliOffense,
+  type WorkerLintTask,
+} from "./worker.js";
 
 export const CLI_VERSION: string = pkg.version;
 
@@ -64,11 +72,21 @@ export interface ParsedCliArgs {
   except: string[];
   configPath?: string;
   targetRubyVersion?: number;
+  targetRailsVersion?: number;
   failLevel: CliSeverity;
   noColor: boolean;
+  cache: boolean;
+  cacheFile?: string;
+  parallel?: number;
   stdinFilename?: string;
   showVersion: boolean;
   showHelp: boolean;
+}
+
+export interface CliExecutionStats {
+  cacheHits: number;
+  cacheMisses: number;
+  workersUsed: number;
 }
 
 export interface CliIo {
@@ -78,6 +96,8 @@ export interface CliIo {
   stdinText?: string;
   stdout?: (chunk: string) => void;
   stderr?: (chunk: string) => void;
+  workerScriptPath?: string | null;
+  onStats?: (stats: CliExecutionStats) => void;
 }
 
 const HELP_TEXT = `Usage: prismcop [options] [paths...]
@@ -91,7 +111,11 @@ Options:
       --except <cop1,cop2>        Exclude specified cops or departments
   -c, --config <path>             Explicit path to .prismcop.yml or .rubocop.yml
       --target-ruby-version <v>   Override target Ruby version (e.g. 2.1, 3.2, 3.4)
+      --target-rails-version <v>  Override target Rails version (e.g. 3.2, 5.2, 7.1, 8.0)
       --fail-level <level>        Minimum severity to exit 1: convention | warning | error (default: convention)
+      --cache / --no-cache        Enable or disable SHA-256 content-hash cache (default: enabled)
+      --cache-file <path>         Custom cache file path (default: .prismcop_cache)
+      --parallel <n>              Number of worker threads (default: auto when >= 32 uncached files; 1 to disable)
       --no-color                  Disable ANSI color output
       --stdin <filename>          Read Ruby source from stdin using virtual filename
   -v, --version                   Print PrismCop version
@@ -115,6 +139,7 @@ export function parseCliArgs(
     except: [],
     failLevel: "convention",
     noColor: false,
+    cache: true,
     showVersion: false,
     showHelp: false,
   };
@@ -158,6 +183,31 @@ export function parseCliArgs(
       case "--no-color":
         args.noColor = true;
         break;
+      case "--cache":
+        args.cache = true;
+        break;
+      case "--no-cache":
+        args.cache = false;
+        break;
+      case "--cache-file": {
+        const val = readValue();
+        if (!val) {
+          return { ok: false, error: "Missing path for --cache-file." };
+        }
+        args.cacheFile = val;
+        break;
+      }
+      case "--parallel": {
+        const val = readValue();
+        if (!val || !/^[1-9]\d*$/.test(val)) {
+          return {
+            ok: false,
+            error: `Invalid --parallel value '${val ?? ""}'. Expected a positive integer.`,
+          };
+        }
+        args.parallel = Number.parseInt(val, 10);
+        break;
+      }
       case "-f":
       case "--format": {
         const val = readValue();
@@ -199,6 +249,18 @@ export function parseCliArgs(
           };
         }
         args.targetRubyVersion = parsed;
+        break;
+      }
+      case "--target-rails-version": {
+        const val = readValue();
+        const parsed = parseRubyVersion(val);
+        if (parsed === null) {
+          return {
+            ok: false,
+            error: `Invalid --target-rails-version value '${val ?? ""}'.`,
+          };
+        }
+        args.targetRailsVersion = parsed;
         break;
       }
       case "--fail-level": {
@@ -251,60 +313,6 @@ function collectRubyFiles(targetPath: string, results: string[]): void {
       results.push(canonicalizePath(path.join(targetPath, entry.name)));
     }
   }
-}
-
-function matchesCopFilter(code: string, list: readonly string[]): boolean {
-  const department = code.includes("/") ? code.slice(0, code.indexOf("/")) : code;
-  return list.includes(code) || list.includes(department);
-}
-
-function selectRules(
-  only: readonly string[],
-  except: readonly string[]
-): readonly LintRule[] {
-  return ALL_RULES.filter((rule) => {
-    if (only.length > 0 && !matchesCopFilter(rule.code, only)) {
-      return false;
-    }
-    if (except.length > 0 && matchesCopFilter(rule.code, except)) {
-      return false;
-    }
-    return true;
-  });
-}
-
-function extractSourceLine(mapper: SourceMapper, zeroBasedLine: number): string {
-  const buf = mapper.buffer;
-  const lineStart = mapper.lineStartByte(zeroBasedLine);
-  let lineEnd = lineStart;
-  while (lineEnd < buf.length && buf[lineEnd] !== 0x0a) {
-    lineEnd++;
-  }
-  const contentEnd =
-    lineEnd > lineStart && buf[lineEnd - 1] === 0x0d ? lineEnd - 1 : lineEnd;
-  return buf.subarray(lineStart, contentEnd).toString("utf8");
-}
-
-function toCliOffense(
-  offense: LintOffense,
-  mapper: SourceMapper,
-  corrected = false
-): CliOffense {
-  const range = mapper.byteRangeToLspRange(offense.startOffset, offense.length);
-  return {
-    severity: diagnosticSeverityToCli(offense.severity),
-    message: offense.message,
-    cop_name: offense.code,
-    corrected,
-    correctable: offense.fix?.safe === true,
-    location: {
-      start_line: range.start.line + 1,
-      start_column: range.start.character + 1,
-      last_line: range.end.line + 1,
-      last_column: range.end.character + 1,
-    },
-    sourceLine: extractSourceLine(mapper, range.start.line),
-  };
 }
 
 async function readStdinAll(): Promise<string> {
@@ -381,6 +389,7 @@ export async function runCli(
     const loaded = loadWorkspaceConfig(rootDir, opts.targetRubyVersion ?? null, {
       configPath: explicitPath,
       fallbackRoot: defaultStopBoundary,
+      targetRailsVersion: opts.targetRailsVersion ?? null,
       strictConfig: true,
       onWarning: (msg) => {
         if (!configParseError) {
@@ -416,7 +425,8 @@ export async function runCli(
   };
 
   const activeRules = selectRules(opts.only, opts.except);
-  const engine = new LintEngine(activeRules);
+  const forcedRules = opts.only.length > 0 ? new Set(opts.only) : undefined;
+  const engine = new LintEngine(activeRules, { forcedRules });
   const filterSyntax =
     opts.only.length > 0 && !matchesCopFilter("Lint/Syntax", opts.only);
 
@@ -498,6 +508,7 @@ export async function runCli(
   };
 
   if (opts.stdinFilename) {
+    // Cache and worker pool are bypassed for --stdin
     const stdinSource =
       io.stdinText !== undefined ? io.stdinText : await readStdinAll();
     const absVirtual = path.resolve(cwd, opts.stdinFilename);
@@ -507,6 +518,7 @@ export async function runCli(
       return 2;
     }
     await lintContent(opts.stdinFilename, absVirtual, stdinSource, false, resolved);
+    io.onStats?.({ cacheHits: 0, cacheMisses: 1, workersUsed: 1 });
   } else {
     const rawTargets = opts.paths.length > 0 ? opts.paths : ["."];
     const discoveredFiles: Array<{ absFile: string; isDirectFile: boolean }> = [];
@@ -541,6 +553,13 @@ export async function runCli(
 
     discoveredFiles.sort((a, b) => a.absFile.localeCompare(b.absFile));
 
+    const includedFiles: Array<{
+      absFile: string;
+      displayPath: string;
+      source: string;
+      resolved: ResolvedFileConfig;
+    }> = [];
+
     for (const { absFile, isDirectFile } of discoveredFiles) {
       const fileResolved = resolveConfigForFile(absFile);
       if (configParseError) {
@@ -565,8 +584,156 @@ export async function runCli(
         );
         return 2;
       }
+
       const displayPath = computeRelativePath(cwd, absFile) || path.basename(absFile);
-      await lintContent(displayPath, absFile, source, true, fileResolved);
+      includedFiles.push({
+        absFile,
+        displayPath,
+        source,
+        resolved: fileResolved,
+      });
+    }
+
+    if (opts.autoCorrect) {
+      // Cache is automatically bypassed when --auto-correct (-a) is used
+      for (const item of includedFiles) {
+        await lintContent(
+          item.displayPath,
+          item.absFile,
+          item.source,
+          true,
+          item.resolved
+        );
+      }
+      io.onStats?.({
+        cacheHits: 0,
+        cacheMisses: includedFiles.length,
+        workersUsed: includedFiles.length > 0 ? 1 : 0,
+      });
+    } else {
+      const useCache = opts.cache;
+      let cache: PrismCopCache | null = null;
+      if (useCache) {
+        const cachePath = opts.cacheFile
+          ? path.isAbsolute(opts.cacheFile)
+            ? opts.cacheFile
+            : path.resolve(cwd, opts.cacheFile)
+          : path.resolve(cwd, DEFAULT_CACHE_FILENAME);
+        cache = new PrismCopCache(cachePath, CLI_VERSION);
+        await cache.load();
+      }
+
+      const configs: WorkspaceConfig[] = [];
+      const configToIndex = new Map<WorkspaceConfig, number>();
+      const serializedConfigByRef = new Map<WorkspaceConfig, string>();
+
+      const getConfigIndex = (cfg: WorkspaceConfig): number => {
+        const existing = configToIndex.get(cfg);
+        if (existing !== undefined) return existing;
+        const idx = configs.length;
+        configs.push(cfg);
+        configToIndex.set(cfg, idx);
+        return idx;
+      };
+
+      const getSerializedConfig = (cfg: WorkspaceConfig): string => {
+        const existing = serializedConfigByRef.get(cfg);
+        if (existing !== undefined) return existing;
+        const serialized = serializeEffectiveConfig(cfg, opts.only, opts.except);
+        serializedConfigByRef.set(cfg, serialized);
+        return serialized;
+      };
+
+      const orderedReports: Array<CliFileReport | undefined> = new Array(
+        includedFiles.length
+      );
+      const uncachedTasks: WorkerLintTask[] = [];
+      let cacheHits = 0;
+
+      for (let i = 0; i < includedFiles.length; i++) {
+        const item = includedFiles[i]!;
+        lastTargetRubyVersion = item.resolved.config.targetRubyVersion;
+
+        let cacheKey: string | undefined;
+        let cacheHash: string | undefined;
+
+        if (cache) {
+          const relToRoot =
+            computeRelativePath(item.resolved.configRoot, item.absFile) ||
+            path.basename(item.absFile);
+          cacheKey = normalizePathKey(item.absFile);
+          cacheHash = computeFileCacheHash({
+            prismcopVersion: CLI_VERSION,
+            serializedConfig: getSerializedConfig(item.resolved.config),
+            relativePath: relToRoot,
+            content: item.source,
+          });
+          const cachedOffenses = cache.get(cacheKey, cacheHash);
+          if (cachedOffenses !== null) {
+            orderedReports[i] = {
+              path: item.displayPath,
+              offenses: cachedOffenses,
+            };
+            cacheHits++;
+            continue;
+          }
+        }
+
+        uncachedTasks.push({
+          index: i,
+          displayPath: item.displayPath,
+          absPath: item.absFile,
+          source: item.source,
+          configIndex: getConfigIndex(item.resolved.config),
+          configRoot: item.resolved.configRoot,
+          cacheKey,
+          cacheHash,
+        });
+      }
+
+      const desiredWorkers =
+        opts.parallel !== undefined
+          ? opts.parallel
+          : uncachedTasks.length >= PARALLEL_FILE_THRESHOLD
+            ? defaultWorkerCount()
+            : 1;
+
+      const { results, workersUsed } = await runWorkerPool(
+        uncachedTasks,
+        configs,
+        {
+          only: opts.only,
+          except: opts.except,
+          workerCount: desiredWorkers,
+          workerScriptPath: io.workerScriptPath,
+        }
+      );
+
+      for (const res of results) {
+        orderedReports[res.index] = {
+          path: res.displayPath,
+          offenses: res.offenses,
+        };
+        if (cache && res.cacheKey && res.cacheHash) {
+          cache.set(res.cacheKey, res.cacheHash, res.offenses);
+        }
+      }
+
+      for (const reportEntry of orderedReports) {
+        if (reportEntry) {
+          fileReports.push(reportEntry);
+        }
+      }
+
+      if (cache) {
+        await cache.save();
+      }
+
+      io.onStats?.({
+        cacheHits,
+        cacheMisses: uncachedTasks.length,
+        workersUsed,
+      });
     }
   }
 

@@ -10,28 +10,64 @@ import { squigglyHeredocRule } from "./syntax_compat/squigglyHeredoc.js";
 import { assignmentInConditionRule } from "./lint/assignmentInCondition.js";
 import { debuggerRule } from "./lint/debugger.js";
 import { duplicateHashKeyRule } from "./lint/duplicateHashKey.js";
+import { duplicateMethodsRule } from "./lint/duplicateMethods.js";
 import { emptyEnsureRule } from "./lint/emptyEnsure.js";
 import { floatComparisonRule } from "./lint/floatComparison.js";
+import { predicateReturnRule } from "./lint/predicateReturn.js";
 import { rescueExceptionRule } from "./lint/rescueException.js";
+import { suppressedExceptionRule } from "./lint/suppressedException.js";
+import { unreachableCodeRule } from "./lint/unreachableCode.js";
+import { unusedBlockArgumentRule } from "./lint/unusedBlockArgument.js";
+import { unusedMethodArgumentRule } from "./lint/unusedMethodArgument.js";
+import { uselessAssignmentRule } from "./lint/uselessAssignment.js";
+import { voidRule } from "./lint/void.js";
 
+import { railsBlankRule } from "./rails/blank.js";
+import { enumHashRule } from "./rails/enumHash.js";
+import { environmentVariableAccessRule } from "./rails/environmentVariableAccess.js";
 import { findEachRule } from "./rails/findEach.js";
+import { hasManyOrHasOneDependentRule } from "./rails/hasManyOrHasOneDependent.js";
 import { httpStatusRule } from "./rails/httpStatus.js";
 import { outputRule } from "./rails/output.js";
+import { outputSafetyRule } from "./rails/outputSafety.js";
+import { permitAllParametersRule } from "./rails/permitAllParameters.js";
 import { pluckRule } from "./rails/pluck.js";
+import { railsPresentRule } from "./rails/present.js";
 import { saveBangRule } from "./rails/saveBang.js";
+import { skipsModelValidationsRule } from "./rails/skipsModelValidations.js";
+import { timeZoneRule } from "./rails/timeZone.js";
+import { whereExistsRule } from "./rails/whereExists.js";
 
 import { evalRule } from "./security/eval.js";
 import { marshalLoadRule } from "./security/marshalLoad.js";
+import { securityOpenRule } from "./security/open.js";
 import { yamlLoadRule } from "./security/yamlLoad.js";
 
+import { trailingEmptyLinesRule } from "./layout/trailingEmptyLines.js";
 import { trailingWhitespaceRule } from "./layout/trailingWhitespace.js";
 
+import { documentationRule } from "./style/documentation.js";
+import { documentationMethodRule } from "./style/documentationMethod.js";
 import { frozenStringLiteralCommentRule } from "./style/frozenStringLiteralComment.js";
+import { guardClauseRule } from "./style/guardClause.js";
+import { hashSyntaxRule } from "./style/hashSyntax.js";
 import { redundantReturnRule } from "./style/redundantReturn.js";
 
 import { performanceCountRule } from "./performance/count.js";
 import { performanceDetectRule } from "./performance/detect.js";
 import { performanceFlatMapRule } from "./performance/flatMap.js";
+
+import { classAndModuleCamelCaseRule } from "./naming/classAndModuleCamelCase.js";
+import { constantNameRule } from "./naming/constantName.js";
+import { methodNameRule } from "./naming/methodName.js";
+import { predicatePrefixRule } from "./naming/predicatePrefix.js";
+
+import { duplicatedGemRule } from "./bundler/duplicatedGem.js";
+import { requiredRubyVersionRule } from "./gemspec/requiredRubyVersion.js";
+import { cyclomaticComplexityRule } from "./metrics/cyclomaticComplexity.js";
+
+export const DOCS_BASE_URL =
+  "https://github.com/syrens/prismcop/blob/main/docs/cops";
 
 export const SYNTAX_COMPAT_RULES: readonly LintRule[] = [
   safeNavigationRule,
@@ -46,30 +82,56 @@ export const LINT_RULES: readonly LintRule[] = [
   debuggerRule,
   assignmentInConditionRule,
   duplicateHashKeyRule,
+  duplicateMethodsRule,
   emptyEnsureRule,
   floatComparisonRule,
+  predicateReturnRule,
   rescueExceptionRule,
+  suppressedExceptionRule,
+  unreachableCodeRule,
+  unusedMethodArgumentRule,
+  unusedBlockArgumentRule,
+  uselessAssignmentRule,
+  voidRule,
 ];
 
 export const RAILS_RULES: readonly LintRule[] = [
   outputRule,
+  outputSafetyRule,
+  permitAllParametersRule,
   findEachRule,
   pluckRule,
+  whereExistsRule,
   httpStatusRule,
   saveBangRule,
+  skipsModelValidationsRule,
+  timeZoneRule,
+  environmentVariableAccessRule,
+  hasManyOrHasOneDependentRule,
+  railsBlankRule,
+  railsPresentRule,
+  enumHashRule,
 ];
 
 export const SECURITY_RULES: readonly LintRule[] = [
   evalRule,
+  securityOpenRule,
   yamlLoadRule,
   marshalLoadRule,
 ];
 
-export const LAYOUT_RULES: readonly LintRule[] = [trailingWhitespaceRule];
+export const LAYOUT_RULES: readonly LintRule[] = [
+  trailingWhitespaceRule,
+  trailingEmptyLinesRule,
+];
 
 export const STYLE_RULES: readonly LintRule[] = [
   frozenStringLiteralCommentRule,
   redundantReturnRule,
+  hashSyntaxRule,
+  guardClauseRule,
+  documentationRule,
+  documentationMethodRule,
 ];
 
 export const PERFORMANCE_RULES: readonly LintRule[] = [
@@ -77,6 +139,19 @@ export const PERFORMANCE_RULES: readonly LintRule[] = [
   performanceCountRule,
   performanceFlatMapRule,
 ];
+
+export const NAMING_RULES: readonly LintRule[] = [
+  methodNameRule,
+  classAndModuleCamelCaseRule,
+  constantNameRule,
+  predicatePrefixRule,
+];
+
+export const BUNDLER_RULES: readonly LintRule[] = [duplicatedGemRule];
+
+export const GEMSPEC_RULES: readonly LintRule[] = [requiredRubyVersionRule];
+
+export const METRICS_RULES: readonly LintRule[] = [cyclomaticComplexityRule];
 
 export const ALL_RULES: readonly LintRule[] = [
   ...SYNTAX_COMPAT_RULES,
@@ -86,4 +161,22 @@ export const ALL_RULES: readonly LintRule[] = [
   ...LAYOUT_RULES,
   ...STYLE_RULES,
   ...PERFORMANCE_RULES,
+  ...NAMING_RULES,
+  ...BUNDLER_RULES,
+  ...GEMSPEC_RULES,
+  ...METRICS_RULES,
 ];
+
+const RULE_DOC_URLS = new Map<string, string>();
+for (const rule of ALL_RULES) {
+  if (rule.docSlug) {
+    RULE_DOC_URLS.set(rule.code, `${DOCS_BASE_URL}/${rule.docSlug}.md`);
+  }
+}
+
+/**
+ * Returns the GitHub documentation URL for a cop if it defines `docSlug`.
+ */
+export function getRuleDocUrl(code: string): string | undefined {
+  return RULE_DOC_URLS.get(code);
+}

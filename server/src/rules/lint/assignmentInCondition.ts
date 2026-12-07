@@ -34,6 +34,7 @@ export const assignmentInConditionRule: LintRule = {
   description:
     "Flags unparenthesized assignment inside conditional predicates (if/unless/while/until).",
   defaultSeverity: DiagnosticSeverity.Warning,
+  docSlug: "lint/assignment_in_condition",
   nodeTypes: ["IfNode", "UnlessNode", "WhileNode", "UntilNode"],
   check(node, ctx) {
     const predicate = node.predicate;

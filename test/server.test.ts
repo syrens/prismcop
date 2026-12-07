@@ -92,6 +92,7 @@ function createServerTestHarness(
     onCodeAction: (cb: (p: CodeActionParams) => Promise<unknown>) => {
       codeActionHandler = cb;
     },
+    onDocumentSymbol: () => {},
     onShutdown: (cb: () => void) => {
       shutdownHandler = cb;
     },

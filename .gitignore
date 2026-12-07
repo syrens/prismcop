@@ -4,3 +4,4 @@ out/
 *.vsix
 .DS_Store
 *.log
+.prismcop_cache
