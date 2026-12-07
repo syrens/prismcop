@@ -81,6 +81,7 @@ describe("PrismCop CLI (cli/src/index.ts)", () => {
         "",
         "def create",
         "  samples",
+        "",
       ].join("\n"),
       // Excluded by default
       "db/schema.rb": "users.select(&:active?).first\n",

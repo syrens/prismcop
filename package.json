@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -49,6 +49,27 @@
           "description": "Enable or disable PrismCop real-time linting.",
           "markdownDescription": "Enable or disable PrismCop real-time Ruby and Rails linting."
         },
+        "prismcop.autocorrect": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Automatically apply auto-corrections when saving a Ruby file.",
+          "markdownDescription": "Automatically apply auto-corrections when saving a Ruby file (`willSaveWaitUntil`)."
+        },
+        "prismcop.safeAutocorrect": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "When true, apply only safe auto-corrections (rubocop -a). When false, apply all fixes including unsafe fixes (rubocop -A).",
+          "markdownDescription": "When `true`, apply only safe auto-corrections (`rubocop -a`). When `false`, apply all fixes including unsafe fixes (`rubocop -A`)."
+        },
+        "prismcop.lintMode": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "When true, run only Lint/* and Security/* cops.",
+          "markdownDescription": "When `true`, run only `Lint/*` and `Security/*` cops."
+        },
         "prismcop.targetRubyVersion": {
           "type": [
             "string",
@@ -60,6 +81,18 @@
           "scope": "resource",
           "description": "Explicit target Ruby version (e.g., 2.6, 3.2, 3.4). Leave null to auto-detect from .rubocop.yml, .ruby-version, .tool-versions, Gemfile.lock, or Gemfile.",
           "markdownDescription": "Explicit target Ruby version (e.g., `2.6`, `3.2`, `3.4`). Leave `null` to auto-detect from `.rubocop.yml`, `.ruby-version`, `.tool-versions`, `Gemfile.lock`, or `Gemfile`."
+        },
+        "prismcop.targetRailsVersion": {
+          "type": [
+            "string",
+            "number",
+            "null"
+          ],
+          "pattern": "^\\s*\\d+\\.\\d+(?:\\.\\d+)?\\s*$",
+          "default": null,
+          "scope": "resource",
+          "description": "Explicit target Rails version (e.g., 3.2, 5.2, 7.1, 8.0). Leave null to auto-detect from .prismcop.yml, .rubocop.yml, Gemfile.lock, or Gemfile.",
+          "markdownDescription": "Explicit target Rails version (e.g., `3.2`, `5.2`, `7.1`, `8.0`). Leave `null` to auto-detect from `.prismcop.yml`, `.rubocop.yml`, `Gemfile.lock`, or `Gemfile`."
         },
         "prismcop.fixAll.includeUnsafe": {
           "type": "boolean",

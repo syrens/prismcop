@@ -132,4 +132,80 @@ describe("Lint/* rules", () => {
     const resGood = await lintSnippet(good, { rules: LINT_RULES });
     expect(resGood.offenses).toHaveLength(0);
   });
+
+  it("Lint/PredicateReturn flags predicate methods returning non-boolean values and pure boolean methods missing `?`", async () => {
+    const code = [
+      "# test only",
+      "def sample?",
+      '  "test"',
+      "end",
+      "",
+      "def count_ok?(flag)",
+      "  return 42 if flag",
+      "  true",
+      "end",
+      "",
+      "def admin",
+      '  role == "admin"',
+      "end",
+      "",
+      "def active",
+      "  return false unless enabled?",
+      "  true",
+      "end",
+      "",
+      "# Valid cases (must not be flagged)",
+      "def valid_predicate?",
+      "  @flag",
+      "end",
+      "",
+      "def sync_data",
+      "  update_remote!",
+      "  true",
+      "end",
+      "",
+      "def call",
+      "  true",
+      "end",
+      "",
+      "def ==(other)",
+      "  other.equal?(self)",
+      "end",
+      "",
+      "# Conditionals without `else` implicitly return `nil` (not strictly boolean)",
+      "def check_cache",
+      "  return true if cached?",
+      "end",
+      "",
+      "def maybe_flag(user)",
+      "  if user.active?",
+      "    true",
+      "  end",
+      "end",
+      "",
+      "def maybe_unless(user)",
+      "  unless user.banned?",
+      "    true",
+      "  end",
+      "end",
+      "",
+      "def maybe_case(role)",
+      "  case role",
+      "  when :admin then true",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+
+    const res = await lintSnippet(code, { rules: LINT_RULES });
+    const predicateOffenses = res.offenses.filter(
+      (o) => o.code === "Lint/PredicateReturn"
+    );
+    expect(predicateOffenses.map((o) => o.message)).toEqual([
+      'Predicate method `sample?` returns a non-boolean value (`"test"`). Return `true`/`false` or remove the `?` suffix.',
+      "Predicate method `count_ok?` returns a non-boolean value (`42`). Return `true`/`false` or remove the `?` suffix.",
+      "Method `admin` only returns boolean values. Consider renaming it to `admin?`.",
+      "Method `active` only returns boolean values. Consider renaming it to `active?`.",
+    ]);
+  });
 });

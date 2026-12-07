@@ -22,6 +22,11 @@ export interface LintResult {
 
 export interface LintEngineOptions {
   onRuleError?: (ruleCode: string, error: unknown) => void;
+  /**
+   * Cop codes or department names explicitly forced via CLI `--only`,
+   * bypassing `minRubyVersion`, `maxRubyVersion`, and `minRailsVersion` gates.
+   */
+  forcedRules?: ReadonlySet<string>;
 }
 
 function getDepartment(code: string): string {
@@ -30,31 +35,61 @@ function getDepartment(code: string): string {
 }
 
 /**
- * Checks whether a rule is active for a given target Ruby version and config
- * (including department-level `Enabled: false` and explicit cop re-enables).
+ * Checks whether a rule is active for a given target Ruby/Rails version and config
+ * (including department-level `Enabled: false`, `lintMode`, and explicit `--only` overrides).
  */
-export function isRuleActive(rule: LintRule, config: WorkspaceConfig): boolean {
+export function isRuleActive(
+  rule: LintRule,
+  config: WorkspaceConfig,
+  forcedRules?: ReadonlySet<string>
+): boolean {
+  const department = getDepartment(rule.code);
+  const isForced =
+    forcedRules !== undefined &&
+    (forcedRules.has(rule.code) || forcedRules.has(department));
+
+  if (config.lintMode && department !== "Lint" && department !== "Security") {
+    return false;
+  }
   if (config.disabledRules.has(rule.code)) {
     return false;
   }
-  const department = getDepartment(rule.code);
   if (
     config.disabledRules.has(department) &&
     !config.enabledRules?.has(rule.code)
   ) {
     return false;
   }
-  if (
-    rule.minRubyVersion !== undefined &&
-    config.targetRubyVersion < rule.minRubyVersion
-  ) {
-    return false;
-  }
-  if (
-    rule.maxRubyVersion !== undefined &&
-    config.targetRubyVersion > rule.maxRubyVersion
-  ) {
-    return false;
+  if (!isForced) {
+    if (
+      rule.minRubyVersion !== undefined &&
+      config.targetRubyVersion < rule.minRubyVersion
+    ) {
+      return false;
+    }
+    if (
+      rule.maxRubyVersion !== undefined &&
+      config.targetRubyVersion > rule.maxRubyVersion
+    ) {
+      return false;
+    }
+    if (
+      config.targetRailsVersion !== undefined &&
+      config.targetRailsVersion !== null
+    ) {
+      if (
+        rule.minRailsVersion !== undefined &&
+        config.targetRailsVersion < rule.minRailsVersion
+      ) {
+        return false;
+      }
+      if (
+        rule.maxRailsVersion !== undefined &&
+        config.targetRailsVersion > rule.maxRailsVersion
+      ) {
+        return false;
+      }
+    }
   }
   return true;
 }
@@ -97,11 +132,13 @@ type WalkFrame =
 export class LintEngine {
   private readonly rules: readonly LintRule[];
   private readonly onRuleError?: (ruleCode: string, error: unknown) => void;
+  private readonly forcedRules?: ReadonlySet<string>;
   private readonly reportedRuleErrors = new Set<string>();
 
   constructor(rules: readonly LintRule[], options?: LintEngineOptions) {
     this.rules = rules;
     this.onRuleError = options?.onRuleError;
+    this.forcedRules = options?.forcedRules;
   }
 
   /**
@@ -157,8 +194,15 @@ export class LintEngine {
     const rulesByNodeType = new Map<string, LintRule[]>();
 
     for (const rule of this.rules) {
-      if (!isRuleActive(rule, config)) continue;
-      if (isRuleExcludedForFile(rule.code, relativePath, config)) continue;
+      if (!isRuleActive(rule, config, this.forcedRules)) continue;
+      if (
+        isRuleExcludedForFile(rule.code, relativePath, config, {
+          defaultInclude: rule.defaultInclude,
+          defaultExclude: rule.defaultExclude,
+        })
+      ) {
+        continue;
+      }
 
       for (const nodeType of rule.nodeTypes) {
         let list = rulesByNodeType.get(nodeType);
@@ -189,10 +233,12 @@ export class LintEngine {
     const context: LintContext = {
       source: parsed.source,
       buffer: parsed.buffer,
+      comments: parsed.result.comments,
       filePath,
       relativePath,
       workspaceRoot,
       targetRubyVersion: config.targetRubyVersion,
+      targetRailsVersion: config.targetRailsVersion,
       ancestors,
       report: (offense: LintOffense) => {
         const department = getDepartment(offense.code);

@@ -5,7 +5,9 @@ import {
   type CodeAction,
   type CodeActionKind,
   type Diagnostic,
+  type DocumentSymbol,
   type Range,
+  TextEdit,
 } from "vscode-languageserver/node";
 import {
   canonicalizePath,
@@ -17,17 +19,32 @@ import {
   parseRubyVersion,
 } from "./config.js";
 import { LintEngine } from "./engine.js";
-import { FixerStore } from "./fixer.js";
-import type { SourceMapper } from "./parser.js";
-import { ALL_RULES } from "./rules/index.js";
+import {
+  applyFixes,
+  FixerStore,
+  selectNonOverlappingFixes,
+} from "./fixer.js";
+import {
+  parseRuby,
+  type ParsedRubyDocument,
+  type SourceMapper,
+} from "./parser.js";
+import { ALL_RULES, getRuleDocUrl } from "./rules/index.js";
+import { buildDocumentSymbols } from "./symbols.js";
 import type { LintOffense, LintRule, WorkspaceConfig } from "./types.js";
 
 export interface PrismCopSettings {
   enable: boolean;
+  autocorrect: boolean;
+  safeAutocorrect: boolean;
+  lintMode: boolean;
   targetRubyVersion: string | number | null;
+  targetRailsVersion?: string | number | null;
   fixAllIncludeUnsafe: boolean;
   configPath: string | null;
 }
+
+const MAX_FORMAT_PASSES = 10;
 
 export interface WorkspaceManagerOptions {
   onWarning?: (message: string) => void;
@@ -44,6 +61,7 @@ export interface ComputedValidation {
   diagnostics: Diagnostic[];
   mapper?: SourceMapper;
   offenses?: LintOffense[];
+  parsed?: ParsedRubyDocument;
 }
 
 const MAX_CONFIG_CACHE_ENTRIES = 128;
@@ -98,13 +116,17 @@ function toDiagnostics(
   mapper: SourceMapper,
   offenses: readonly LintOffense[]
 ): Diagnostic[] {
-  return offenses.map((offense) => ({
-    range: mapper.byteRangeToLspRange(offense.startOffset, offense.length),
-    severity: offense.severity,
-    code: offense.code,
-    source: "PrismCop",
-    message: offense.message,
-  }));
+  return offenses.map((offense) => {
+    const docUrl = getRuleDocUrl(offense.code);
+    return {
+      range: mapper.byteRangeToLspRange(offense.startOffset, offense.length),
+      severity: offense.severity,
+      code: offense.code,
+      ...(docUrl ? { codeDescription: { href: docUrl } } : {}),
+      source: "PrismCop",
+      message: offense.message,
+    };
+  });
 }
 
 /**
@@ -114,13 +136,21 @@ function toDiagnostics(
 export class WorkspaceManager {
   private readonly engine: LintEngine;
   private readonly fixerStore = new FixerStore();
+  private readonly parsedDocs = new Map<
+    string,
+    { version: number; parsed: ParsedRubyDocument }
+  >();
   private readonly configCache = new Map<string, WorkspaceConfig>();
   private readonly folderSettings = new Map<string, PrismCopSettings>();
   private readonly onWarning?: (message: string) => void;
   private workspaceRoots: string[] = [];
   private settings: PrismCopSettings = {
     enable: true,
+    autocorrect: true,
+    safeAutocorrect: true,
+    lintMode: false,
     targetRubyVersion: null,
+    targetRailsVersion: null,
     fixAllIncludeUnsafe: false,
     configPath: null,
   };
@@ -152,10 +182,17 @@ export class WorkspaceManager {
   updateSettings(partial: Partial<PrismCopSettings>): void {
     this.settings = {
       enable: partial.enable ?? this.settings.enable,
+      autocorrect: partial.autocorrect ?? this.settings.autocorrect,
+      safeAutocorrect: partial.safeAutocorrect ?? this.settings.safeAutocorrect,
+      lintMode: partial.lintMode ?? this.settings.lintMode,
       targetRubyVersion:
         partial.targetRubyVersion !== undefined
           ? partial.targetRubyVersion
           : this.settings.targetRubyVersion,
+      targetRailsVersion:
+        partial.targetRailsVersion !== undefined
+          ? partial.targetRailsVersion
+          : this.settings.targetRailsVersion,
       fixAllIncludeUnsafe:
         partial.fixAllIncludeUnsafe ?? this.settings.fixAllIncludeUnsafe,
       configPath:
@@ -175,10 +212,17 @@ export class WorkspaceManager {
     const base = this.folderSettings.get(key) ?? this.settings;
     this.folderSettings.set(key, {
       enable: partial.enable ?? base.enable,
+      autocorrect: partial.autocorrect ?? base.autocorrect,
+      safeAutocorrect: partial.safeAutocorrect ?? base.safeAutocorrect,
+      lintMode: partial.lintMode ?? base.lintMode,
       targetRubyVersion:
         partial.targetRubyVersion !== undefined
           ? partial.targetRubyVersion
           : base.targetRubyVersion,
+      targetRailsVersion:
+        partial.targetRailsVersion !== undefined
+          ? partial.targetRailsVersion
+          : base.targetRailsVersion,
       fixAllIncludeUnsafe:
         partial.fixAllIncludeUnsafe ?? base.fixAllIncludeUnsafe,
       configPath:
@@ -256,16 +300,24 @@ export class WorkspaceManager {
     workspaceRoot: string,
     enclosingWorkspaceRoot?: string,
     settingsOverride?: string | number | null,
-    configPath?: string | null
+    configPath?: string | null,
+    lintMode?: boolean,
+    targetRailsVersion?: string | number | null
   ): WorkspaceConfig {
     const rootKey = normalizePathKey(workspaceRoot);
     const effectiveOverride =
       settingsOverride !== undefined
         ? settingsOverride
         : this.settings.targetRubyVersion;
+    const effectiveRailsOverride =
+      targetRailsVersion !== undefined
+        ? targetRailsVersion
+        : this.settings.targetRailsVersion;
     const effectiveConfigPath =
       configPath !== undefined ? configPath : this.settings.configPath;
-    const cacheKey = `${rootKey}::${String(effectiveOverride ?? "")}::${String(effectiveConfigPath ?? "")}`;
+    const effectiveLintMode =
+      lintMode !== undefined ? lintMode : this.settings.lintMode;
+    const cacheKey = `${rootKey}::${String(effectiveOverride ?? "")}::${String(effectiveRailsOverride ?? "")}::${String(effectiveConfigPath ?? "")}::${effectiveLintMode ? "lint" : "all"}`;
 
     const cached = this.configCache.get(cacheKey);
     if (cached) return cached;
@@ -273,8 +325,12 @@ export class WorkspaceManager {
     const loaded = loadWorkspaceConfig(workspaceRoot, effectiveOverride, {
       fallbackRoot: enclosingWorkspaceRoot,
       configPath: effectiveConfigPath,
+      targetRailsVersion: effectiveRailsOverride,
       onWarning: this.onWarning,
     });
+    if (effectiveLintMode) {
+      loaded.lintMode = true;
+    }
 
     if (this.configCache.size >= MAX_CONFIG_CACHE_ENTRIES) {
       const oldestKey = this.configCache.keys().next().value;
@@ -287,14 +343,18 @@ export class WorkspaceManager {
   }
 
   private buildVirtualDocumentConfig(
-    settingsOverride: string | number | null
+    settingsOverride: string | number | null,
+    lintMode = false,
+    railsOverride?: string | number | null
   ): WorkspaceConfig {
     return {
       targetRubyVersion:
         parseRubyVersion(settingsOverride) ?? DEFAULT_TARGET_RUBY_VERSION,
+      targetRailsVersion: parseRubyVersion(railsOverride),
       excludePatterns: [],
       disabledRules: new Set<string>(),
       severityOverrides: new Map(),
+      ...(lintMode ? { lintMode: true } : {}),
     };
   }
 
@@ -358,7 +418,9 @@ export class WorkspaceManager {
         filePath: uri.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:/, "") || "Untitled.rb",
         workspaceRoot: undefined,
         config: this.buildVirtualDocumentConfig(
-          effectiveSettings.targetRubyVersion
+          effectiveSettings.targetRubyVersion,
+          effectiveSettings.lintMode,
+          effectiveSettings.targetRailsVersion
         ),
         excluded: false,
       };
@@ -373,7 +435,9 @@ export class WorkspaceManager {
       workspaceRoot,
       enclosing,
       effectiveSettings.targetRubyVersion,
-      effectiveSettings.configPath
+      effectiveSettings.configPath,
+      effectiveSettings.lintMode,
+      effectiveSettings.targetRailsVersion
     );
     const excluded = isFileExcluded(canonicalFile, workspaceRoot, config);
 
@@ -410,6 +474,7 @@ export class WorkspaceManager {
       diagnostics: toDiagnostics(parsed.mapper, offenses),
       mapper: parsed.mapper,
       offenses,
+      parsed,
     };
   }
 
@@ -418,8 +483,12 @@ export class WorkspaceManager {
     version: number,
     computed: ComputedValidation
   ): Diagnostic[] {
+    if (computed.parsed) {
+      this.parsedDocs.set(uri, { version, parsed: computed.parsed });
+    }
     if (computed.skipped || !computed.mapper || !computed.offenses) {
       this.fixerStore.delete(uri);
+      this.parsedDocs.delete(uri);
       return [];
     }
     this.fixerStore.set(uri, version, computed.mapper, computed.offenses);
@@ -455,6 +524,7 @@ export class WorkspaceManager {
 
       if (!effectiveSettings.enable || excluded) {
         this.fixerStore.delete(uri);
+        this.parsedDocs.delete(uri);
         return [];
       }
 
@@ -468,6 +538,7 @@ export class WorkspaceManager {
         return null;
       }
 
+      this.parsedDocs.set(uri, { version, parsed: syncResult.parsed });
       this.fixerStore.set(
         uri,
         version,
@@ -483,6 +554,32 @@ export class WorkspaceManager {
 
   clearDocument(uri: string): void {
     this.fixerStore.delete(uri);
+    this.parsedDocs.delete(uri);
+  }
+
+  /**
+   * Returns hierarchical LSP `DocumentSymbol[]` for a Ruby document, reusing
+   * the cached Prism AST when `liveDoc.version` matches.
+   */
+  async getDocumentSymbols(
+    uri: string,
+    liveDoc?: LiveDocumentSnapshot
+  ): Promise<DocumentSymbol[]> {
+    const cached = this.parsedDocs.get(uri);
+    if (cached && (!liveDoc || cached.version === liveDoc.version)) {
+      return buildDocumentSymbols(cached.parsed);
+    }
+    if (!liveDoc) {
+      return [];
+    }
+
+    const { filePath, config } = this.prepareDocumentContext(uri);
+    const parsed = await parseRuby(liveDoc.text, {
+      targetRubyVersion: config.targetRubyVersion,
+      filepath: filePath,
+    });
+    this.parsedDocs.set(uri, { version: liveDoc.version, parsed });
+    return buildDocumentSymbols(parsed);
   }
 
   getCodeActions(
@@ -515,7 +612,9 @@ export class WorkspaceManager {
     }
 
     const actions = this.fixerStore.buildCodeActions(uri, range, {
-      includeUnsafeFixAll: effectiveSettings.fixAllIncludeUnsafe,
+      includeUnsafeFixAll:
+        !effectiveSettings.safeAutocorrect ||
+        effectiveSettings.fixAllIncludeUnsafe,
     });
     if (!only || only.length === 0) {
       return actions;
@@ -527,5 +626,75 @@ export class WorkspaceManager {
           action.kind === requested || action.kind!.startsWith(`${requested}.`)
       );
     });
+  }
+
+  /**
+   * Runs PrismCop's multi-pass auto-corrector on `text` and returns LSP
+   * `TextEdit[]` suitable for `textDocument/formatting` and `willSaveWaitUntil`.
+   * Respects `prismcop.safeAutocorrect` (true = safe only, false = all fixes).
+   */
+  async formatDocument(uri: string, text: string): Promise<TextEdit[]> {
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
+      this.prepareDocumentContext(uri);
+
+    if (!effectiveSettings.enable || excluded) {
+      return [];
+    }
+
+    const includeUnsafe =
+      !effectiveSettings.safeAutocorrect ||
+      effectiveSettings.fixAllIncludeUnsafe;
+
+    let current = text;
+    let initialMapper: SourceMapper | undefined;
+
+    for (let pass = 0; pass < MAX_FORMAT_PASSES; pass++) {
+      const res = await this.engine.lint(
+        current,
+        filePath,
+        config,
+        workspaceRoot
+      );
+      if (!initialMapper) {
+        initialMapper = res.parsed.mapper;
+      }
+
+      const eligibleFixes = res.offenses
+        .map((o) => o.fix)
+        .filter(
+          (f): f is NonNullable<typeof f> =>
+            f !== undefined && (f.safe || includeUnsafe)
+        );
+      if (eligibleFixes.length === 0) break;
+
+      const selected = selectNonOverlappingFixes(eligibleFixes);
+      if (selected.length === 0) break;
+
+      const updated = applyFixes(current, selected);
+      if (updated === current) break;
+      current = updated;
+    }
+
+    if (current === text || !initialMapper) {
+      return [];
+    }
+
+    const fullRange = initialMapper.byteRangeToLspRange(
+      0,
+      initialMapper.buffer.length
+    );
+    return [TextEdit.replace(fullRange, current)];
+  }
+
+  /**
+   * Computes save-time auto-correction edits (`willSaveWaitUntil`) when
+   * `prismcop.autocorrect` is enabled.
+   */
+  async getWillSaveEdits(uri: string, text: string): Promise<TextEdit[]> {
+    const effectiveSettings = this.getSettings(uri);
+    if (!effectiveSettings.enable || !effectiveSettings.autocorrect) {
+      return [];
+    }
+    return this.formatDocument(uri, text);
   }
 }

@@ -57,7 +57,7 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
       path.join(modernRoot, "app/models/user.rb")
     ).href;
 
-    const code = "# frozen_string_literal: true\nuser&.name";
+    const code = "# frozen_string_literal: true\nuser&.name\n";
 
     const legacyDiags = await manager.validateDocument(legacyUri, code, 1);
     const modernDiags = await manager.validateDocument(modernUri, code, 1);
@@ -101,14 +101,14 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
     const subFileUri = pathToFileURL(
       path.join(subApp, "app/models/account.rb")
     ).href;
-    const diags = await manager.validateDocument(subFileUri, "user&.name", 1);
+    const diags = await manager.validateDocument(subFileUri, "user&.name\n", 1);
     expect(diags.map((d) => d.code)).toEqual(["SyntaxCompat/SafeNavigation"]);
 
     // Single-file mode (no workspace folders registered) still walks up to subApp/.rubocop.yml
     const singleFileManager = new WorkspaceManager();
     const singleDiags = await singleFileManager.validateDocument(
       subFileUri,
-      "user&.name",
+      "user&.name\n",
       1
     );
     expect(singleDiags.map((d) => d.code)).toEqual([
@@ -141,7 +141,7 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
     const manager = new WorkspaceManager();
     manager.setWorkspaceFolders([pathToFileURL(root).href]);
 
-    const initial = await manager.validateDocument(fileUri, "user&.name", 1);
+    const initial = await manager.validateDocument(fileUri, "user&.name\n", 1);
     expect(initial.map((d) => d.code)).toEqual(["SyntaxCompat/SafeNavigation"]);
 
     writeFileSync(rubyVersionPath, "3.2.2\n", "utf8");
@@ -153,12 +153,12 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
 
     const afterUpgrade = await manager.validateDocument(
       fileUri,
-      "# frozen_string_literal: true\nuser&.name",
+      "# frozen_string_literal: true\nuser&.name\n",
       2
     );
     expect(afterUpgrade).toHaveLength(0);
 
-    const badCode = '# frozen_string_literal: true\nputs "debug"';
+    const badCode = '# frozen_string_literal: true\nputs "debug"\n';
     const beforeExclude = await manager.validateDocument(fileUri, badCode, 3);
     expect(beforeExclude.map((d) => d.code)).toEqual(["Rails/Output"]);
 
@@ -189,7 +189,7 @@ describe("WorkspaceManager — multi-root config, upward walk, symlinks & untitl
 
     const diags = await manager.validateDocument(
       fileUri,
-      '# frozen_string_literal: true\nputs "hi"',
+      '# frozen_string_literal: true\nputs "hi"\n',
       1
     );
     expect(diags).toHaveLength(1);
@@ -256,6 +256,7 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
       'puts "starting"',
       "data = YAML.load(raw)",
       "render json: { user: }, status: 422",
+      "",
     ].join("\n");
 
     const manager = new WorkspaceManager();

@@ -20,6 +20,7 @@ describe("FixerStore (versioned TextDocumentEdits & safe/unsafe tiers)", () => {
       "  binding.pry",
       "  puts '🚀 hi'",
       "  data = YAML.load(raw)",
+      "",
     ].join("\n");
 
     const { offenses, parsed } = await lintSnippet(code, {

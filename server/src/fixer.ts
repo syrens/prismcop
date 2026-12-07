@@ -8,6 +8,7 @@ import {
   TextEdit,
 } from "vscode-languageserver/node";
 import type { SourceMapper } from "./parser.js";
+import { getRuleDocUrl } from "./rules/index.js";
 import type { ByteSpan, FixEdit, LintOffense } from "./types.js";
 
 interface StoredDocumentFixes {
@@ -243,10 +244,12 @@ export class FixerStore {
       );
       if (!rangesOverlap(offenseRange, range)) continue;
 
+      const docUrl = getRuleDocUrl(offense.code);
       const diagnostic: Diagnostic = {
         range: offenseRange,
         severity: offense.severity,
         code: offense.code,
+        ...(docUrl ? { codeDescription: { href: docUrl } } : {}),
         source: "PrismCop",
         message: offense.message,
       };

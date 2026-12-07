@@ -61,8 +61,13 @@ export const frozenStringLiteralCommentRule: LintRule = {
     if (contentWithoutBom.trim().length === 0) return;
 
     const opts = ctx.copOptions?.(this.code);
-    const enforcedStyle =
-      opts?.["EnforcedStyle"] === "never" ? "never" : "always";
+    const rawStyle = opts?.["EnforcedStyle"];
+    const enforcedStyle: "always" | "always_true" | "never" =
+      rawStyle === "never"
+        ? "never"
+        : rawStyle === "always_true"
+          ? "always_true"
+          : "always";
 
     const lines = splitLinesWithBytes(ctx.buffer);
     if (lines.length === 0) return;
@@ -110,11 +115,13 @@ export const frozenStringLiteralCommentRule: LintRule = {
       return;
     }
 
-    // EnforcedStyle === "always"
+    // EnforcedStyle === "always" | "always_true"
     if (frozenLine) {
-      if (frozenEnabled) return;
+      // Match RuboCop: `EnforcedStyle: always` accepts both `true` and `false`;
+      // only `EnforcedStyle: always_true` rejects `# frozen_string_literal: false`.
+      if (frozenEnabled || enforcedStyle === "always") return;
 
-      // `# frozen_string_literal: false` violates EnforcedStyle: always; changing to `true` is unsafe
+      // `# frozen_string_literal: false` violates EnforcedStyle: always_true; changing to `true` is unsafe
       let falseFix: FixEdit | undefined;
       const falseMatch = frozenLine.text.match(/\bfalse\b/i);
       if (falseMatch && falseMatch.index !== undefined) {
@@ -133,7 +140,7 @@ export const frozenStringLiteralCommentRule: LintRule = {
       ctx.report({
         code: this.code,
         message:
-          "Missing frozen string literal comment (`# frozen_string_literal: true`).",
+          "Use `# frozen_string_literal: true` instead of `# frozen_string_literal: false`.",
         severity: this.defaultSeverity,
         startOffset: frozenLine.startByte,
         length: frozenLine.endByte - frozenLine.startByte,

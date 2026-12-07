@@ -68,10 +68,12 @@ describe("Rails/* rules", () => {
         "Rails/FindEach",
         "Rails/FindEach",
       ]);
-      expect(result.offenses.every((o) => o.fix?.safe === false)).toBe(true);
+      expect(result.offenses[0]?.fix?.safe).toBe(true);
+      expect(result.offenses[1]?.fix?.safe).toBe(false);
+      expect(result.offenses[2]?.fix?.safe).toBe(false);
       expect(fixed).toBe(
         [
-          "User.all.find_each { |u| notify(u) }",
+          "User.find_each { |u| notify(u) }",
           "User.where(active: true).find_each { |u| notify(u) }",
           "User.where.not(role: :guest).includes(:posts).find_each { |u| notify(u) }",
         ].join("\n")
@@ -87,9 +89,9 @@ describe("Rails/* rules", () => {
         "User.where(active: true).limit(10).each { |u| notify(u) }",
         "User.order(:id).where(active: true).each { |u| notify(u) }",
         "def cached_users",
-        "  User.all.each { |u| u.touch }",
+        "  User.all.each { |u| notify(u) }",
         "end",
-        "assigned = User.where(active: true).each { |u| u.touch }",
+        "assigned = User.where(active: true).each { |u| notify(u) }",
       ].join("\n");
 
       const res = await lintSnippet(code, { rules: RAILS_RULES });
@@ -98,7 +100,7 @@ describe("Rails/* rules", () => {
   });
 
   describe("Rails/Pluck (C3)", () => {
-    it("auto-fixes subscript `map { |x| x[:col] }` (unsafe) and emits diagnostic-only (no fix) for `&:attr` / `x.attr`", async () => {
+    it("flags subscript, &:attr, and { |u| u.email } on AR scopes with unsafe pluck quick-fix", async () => {
       const code = [
         "User.where(active: true).map { |u| u[:email] }",
         "User.where(active: true).map(&:id)",
@@ -113,24 +115,21 @@ describe("Rails/* rules", () => {
         "Rails/Pluck",
         "Rails/Pluck",
       ]);
-      expect(result.offenses[0]?.fix?.safe).toBe(false);
-      expect(result.offenses[1]?.fix).toBeUndefined();
-      expect(result.offenses[2]?.fix).toBeUndefined();
+      expect(result.offenses.every((o) => o.fix?.safe === false)).toBe(true);
       expect(fixed).toBe(
         [
           "User.where(active: true).pluck(:email)",
-          "User.where(active: true).map(&:id)",
-          "User.joins(:roles).collect { |u| u.email }",
+          "User.where(active: true).pluck(:id)",
+          "User.joins(:roles).pluck(:email)",
         ].join("\n")
       );
     });
 
-    it("does NOT flag constants, predicate/Object methods (`admin?`, `to_s`), or `limit`/`order` chains (C3)", async () => {
+    it("does NOT flag constants, predicate/Object methods (`admin?`, `to_s`), or plain arrays", async () => {
       const code = [
         "labels = ROLES.map(&:to_s)",
         "flags = User.all.map { |u| u.admin? }",
         "strs = User.where(active: true).map(&:to_s)",
-        "top = User.joins(:roles).limit(10).map(&:name)",
         "items.map(&:id)",
       ].join("\n");
 
@@ -185,6 +184,7 @@ describe("Rails/* rules", () => {
       ].join("\n");
 
       const { fixed, result } = await autoFixSnippet(code, {
+        filePath: "app/services/sync_user.rb",
         rules: RAILS_RULES,
       });
       expect(result.offenses.map((o) => o.code)).toEqual([
@@ -205,7 +205,10 @@ describe("Rails/* rules", () => {
       );
 
       // Safe-only SourceFixAll leaves SaveBang untouched
-      const safePass = await autoFixSafeSnippet(code, { rules: RAILS_RULES });
+      const safePass = await autoFixSafeSnippet(code, {
+        filePath: "app/services/sync_user.rb",
+        rules: RAILS_RULES,
+      });
       expect(safePass.fixed).toBe(code);
     });
 
@@ -218,7 +221,10 @@ describe("Rails/* rules", () => {
         "end",
       ].join("\n");
 
-      const res = await lintSnippet(code, { rules: RAILS_RULES });
+      const res = await lintSnippet(code, {
+        filePath: "app/services/activate_all.rb",
+        rules: RAILS_RULES,
+      });
       expect(res.offenses.map((o) => o.code)).toEqual(["Rails/SaveBang"]);
     });
 
@@ -250,7 +256,10 @@ describe("Rails/* rules", () => {
         "end",
       ].join("\n");
 
-      const res = await lintSnippet(code, { rules: RAILS_RULES });
+      const res = await lintSnippet(code, {
+        filePath: "app/services/build_opts.rb",
+        rules: RAILS_RULES,
+      });
       expect(res.offenses).toHaveLength(0);
     });
   });

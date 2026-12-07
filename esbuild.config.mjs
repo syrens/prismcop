@@ -13,6 +13,10 @@ const prismWasmSrc = path.resolve(
 const serverWasmDest = path.resolve(__dirname, "dist/server/prism.wasm");
 const cliWasmDest = path.resolve(__dirname, "dist/prism.wasm");
 const cliOutfile = path.resolve(__dirname, "dist/cli.js");
+const cliWorkerOutfile = path.resolve(__dirname, "dist/cli-worker.js");
+
+const WASI_WARNING_SUPPRESS_SNIPPET =
+  '(() => { const orig = process.emitWarning; process.emitWarning = function (warning, ...args) { const msg = typeof warning === "string" ? warning : warning && typeof warning.message === "string" ? warning.message : ""; const type = typeof args[0] === "string" ? args[0] : args[0] && typeof args[0] === "object" ? args[0].type : warning && warning.name; if (type === "ExperimentalWarning" && msg.includes("WASI")) return; return orig.call(this, warning, ...args); }; })();';
 
 function createCopyPrismWasmPlugin(destPath, makeExecutablePath) {
   /** @type {esbuild.Plugin} */
@@ -84,7 +88,7 @@ const cliConfig = {
   banner: {
     js: [
       "#!/usr/bin/env node",
-      '(() => { const orig = process.emitWarning; process.emitWarning = function (warning, ...args) { const msg = typeof warning === "string" ? warning : warning && typeof warning.message === "string" ? warning.message : ""; const type = typeof args[0] === "string" ? args[0] : args[0] && typeof args[0] === "object" ? args[0].type : warning && warning.name; if (type === "ExperimentalWarning" && msg.includes("WASI")) return; return orig.call(this, warning, ...args); }; })();',
+      WASI_WARNING_SUPPRESS_SNIPPET,
       'const __import_meta_url = require("node:url").pathToFileURL(__filename).href;',
     ].join("\n"),
   },
@@ -94,20 +98,49 @@ const cliConfig = {
   plugins: [createCopyPrismWasmPlugin(cliWasmDest, cliOutfile)],
 };
 
+/** @type {esbuild.BuildOptions} */
+const cliWorkerConfig = {
+  entryPoints: [path.resolve(__dirname, "cli/src/worker.ts")],
+  outfile: cliWorkerOutfile,
+  bundle: true,
+  platform: "node",
+  target: "node20",
+  format: "cjs",
+  keepNames: true,
+  sourcemap: true,
+  logLevel: "info",
+  banner: {
+    js: [
+      WASI_WARNING_SUPPRESS_SNIPPET,
+      'const __import_meta_url = require("node:url").pathToFileURL(__filename).href;',
+    ].join("\n"),
+  },
+  define: {
+    "import.meta.url": "__import_meta_url",
+  },
+};
+
 async function main() {
   if (isWatch) {
-    const [clientCtx, serverCtx, cliCtx] = await Promise.all([
+    const [clientCtx, serverCtx, cliCtx, cliWorkerCtx] = await Promise.all([
       esbuild.context(clientConfig),
       esbuild.context(serverConfig),
       esbuild.context(cliConfig),
+      esbuild.context(cliWorkerConfig),
     ]);
-    await Promise.all([clientCtx.watch(), serverCtx.watch(), cliCtx.watch()]);
-    console.log("Watching client, server, and CLI bundles...");
+    await Promise.all([
+      clientCtx.watch(),
+      serverCtx.watch(),
+      cliCtx.watch(),
+      cliWorkerCtx.watch(),
+    ]);
+    console.log("Watching client, server, CLI, and CLI worker bundles...");
   } else {
     await Promise.all([
       esbuild.build(clientConfig),
       esbuild.build(serverConfig),
       esbuild.build(cliConfig),
+      esbuild.build(cliWorkerConfig),
     ]);
   }
 }
