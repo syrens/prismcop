@@ -9,14 +9,22 @@ import {
   TextDocumentSyncKind,
 } from "vscode-languageserver/node";
 import { TextDocument } from "vscode-languageserver-textdocument";
+import { normalizePathKey } from "./config.js";
+import {
+  DEFAULT_NAVIGATION_INDEX_TESTS,
+  DEFAULT_NAVIGATION_MAX_FILES,
+} from "./navigation/types.js";
 import { getPrismParser, getPrismParserSync } from "./parser.js";
 import {
+  isVirtualUri,
   isWatchedConfigFile,
   type PrismCopSettings,
+  uriToFilePath,
   WorkspaceManager,
 } from "./workspaceManager.js";
 
 const DEFAULT_DEBOUNCE_MS = 50;
+const INDEX_DEBOUNCE_MS = 500;
 
 export interface ServerRegistrationOptions {
   debounceMs?: number;
@@ -30,6 +38,14 @@ function parseRawPrismCopSettings(raw: unknown): Partial<PrismCopSettings> {
     obj["fixAll"] && typeof obj["fixAll"] === "object"
       ? (obj["fixAll"] as Record<string, unknown>)
       : undefined;
+  const navObj =
+    obj["navigation"] && typeof obj["navigation"] === "object"
+      ? (obj["navigation"] as Record<string, unknown>)
+      : undefined;
+  const navHoverObj =
+    navObj?.["hover"] && typeof navObj["hover"] === "object"
+      ? (navObj["hover"] as Record<string, unknown>)
+      : undefined;
 
   const includeUnsafe =
     typeof obj["fixAll.includeUnsafe"] === "boolean"
@@ -37,6 +53,40 @@ function parseRawPrismCopSettings(raw: unknown): Partial<PrismCopSettings> {
       : typeof fixAllObj?.["includeUnsafe"] === "boolean"
         ? fixAllObj["includeUnsafe"]
         : false;
+
+  const navigationEnabled =
+    typeof obj["navigation.enabled"] === "boolean"
+      ? obj["navigation.enabled"]
+      : typeof navObj?.["enabled"] === "boolean"
+        ? navObj["enabled"]
+        : true;
+
+  const navigationHoverEnabled =
+    typeof obj["navigation.hover.enabled"] === "boolean"
+      ? obj["navigation.hover.enabled"]
+      : typeof navObj?.["hover.enabled"] === "boolean"
+        ? navObj["hover.enabled"]
+        : typeof navHoverObj?.["enabled"] === "boolean"
+          ? navHoverObj["enabled"]
+          : true;
+
+  const rawMaxFiles =
+    typeof obj["navigation.maxFiles"] === "number"
+      ? obj["navigation.maxFiles"]
+      : typeof navObj?.["maxFiles"] === "number"
+        ? navObj["maxFiles"]
+        : DEFAULT_NAVIGATION_MAX_FILES;
+  const navigationMaxFiles =
+    Number.isFinite(rawMaxFiles) && rawMaxFiles >= 1
+      ? Math.floor(rawMaxFiles)
+      : DEFAULT_NAVIGATION_MAX_FILES;
+
+  const navigationIndexTests =
+    typeof obj["navigation.indexTests"] === "boolean"
+      ? obj["navigation.indexTests"]
+      : typeof navObj?.["indexTests"] === "boolean"
+        ? navObj["indexTests"]
+        : DEFAULT_NAVIGATION_INDEX_TESTS;
 
   return {
     enable: typeof obj["enable"] === "boolean" ? obj["enable"] : true,
@@ -62,6 +112,10 @@ function parseRawPrismCopSettings(raw: unknown): Partial<PrismCopSettings> {
       typeof obj["configPath"] === "string" && obj["configPath"].trim().length > 0
         ? obj["configPath"].trim()
         : null,
+    navigationEnabled,
+    navigationHoverEnabled,
+    navigationMaxFiles,
+    navigationIndexTests,
   };
 }
 
@@ -91,6 +145,7 @@ export function registerServerHandlers(
     });
 
   const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingIndexTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let workspaceFolderUris: string[] = [];
   let hasWorkspaceFolderCapability = false;
   let hasConfigurationCapability = false;
@@ -111,6 +166,90 @@ export function registerServerHandlers(
       clearTimeout(timer);
       pendingTimers.delete(uri);
     }
+  }
+
+  function cancelPendingIndex(uri: string): void {
+    const timer = pendingIndexTimers.get(uri);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingIndexTimers.delete(uri);
+    }
+  }
+
+  function scheduleIndexUpdate(doc: TextDocument, immediate = false): void {
+    const uri = doc.uri;
+    cancelPendingIndex(uri);
+
+    const runIndex = (target: TextDocument): void => {
+      void workspaceManager
+        .indexOpenDocument(target.uri, {
+          version: target.version,
+          text: target.getText(),
+        })
+        .catch(() => {
+          // Non-fatal: background index update must never disrupt editing
+        });
+    };
+
+    if (immediate) {
+      runIndex(doc);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      pendingIndexTimers.delete(uri);
+      const current = documents.get(uri);
+      if (current) {
+        runIndex(current);
+      }
+    }, INDEX_DEBOUNCE_MS);
+    pendingIndexTimers.set(uri, timer);
+  }
+
+  /**
+   * Flushes any debounced open-document index updates before resolving
+   * hover or definition so cross-file symbol line numbers stay exact (M2).
+   */
+  async function flushPendingIndexUpdates(): Promise<void> {
+    if (pendingIndexTimers.size === 0) return;
+    const uris = [...pendingIndexTimers.keys()];
+    for (const uri of uris) {
+      cancelPendingIndex(uri);
+    }
+    const updates: Promise<void>[] = [];
+    for (const uri of uris) {
+      const current = documents.get(uri);
+      if (!current) continue;
+      updates.push(
+        workspaceManager
+          .indexOpenDocument(current.uri, {
+            version: current.version,
+            text: current.getText(),
+          })
+          .catch(() => {})
+      );
+    }
+    if (updates.length > 0) {
+      await Promise.all(updates);
+    }
+  }
+
+  function findOpenDocumentText(
+    targetUri: string,
+    targetFilePath: string
+  ): string | undefined {
+    const direct = documents.get(targetUri);
+    if (direct) return direct.getText();
+    const targetKey = normalizePathKey(targetFilePath);
+    for (const d of documents.all()) {
+      if (
+        !isVirtualUri(d.uri) &&
+        normalizePathKey(uriToFilePath(d.uri)) === targetKey
+      ) {
+        return d.getText();
+      }
+    }
+    return undefined;
   }
 
   async function runValidation(doc: TextDocument): Promise<void> {
@@ -220,6 +359,17 @@ export function registerServerHandlers(
     }
     workspaceManager.setWorkspaceFolders(workspaceFolderUris);
 
+    const initOpts = params.initializationOptions as
+      | { storagePath?: unknown }
+      | undefined;
+    if (
+      initOpts &&
+      typeof initOpts.storagePath === "string" &&
+      initOpts.storagePath.trim().length > 0
+    ) {
+      workspaceManager.setStoragePath(initOpts.storagePath.trim());
+    }
+
     const result: InitializeResult = {
       capabilities: {
         textDocumentSync: {
@@ -230,6 +380,9 @@ export function registerServerHandlers(
         },
         documentFormattingProvider: true,
         documentSymbolProvider: true,
+        definitionProvider: true,
+        hoverProvider: true,
+        workspaceSymbolProvider: true,
         codeActionProvider: {
           codeActionKinds: [
             CodeActionKind.QuickFix,
@@ -260,6 +413,7 @@ export function registerServerHandlers(
           workspaceManager.setWorkspaceFolders(workspaceFolderUris);
           await refreshSettingsFromClient();
           revalidateAllOpenDocuments();
+          workspaceManager.triggerBackgroundIndexForWorkspaceFolders();
         } catch {
           // Ignore if client fails to return folders
         }
@@ -268,6 +422,7 @@ export function registerServerHandlers(
 
     await refreshSettingsFromClient();
     revalidateAllOpenDocuments();
+    workspaceManager.triggerBackgroundIndexForWorkspaceFolders();
   });
 
   connection.onDidChangeConfiguration(async (change) => {
@@ -282,6 +437,11 @@ export function registerServerHandlers(
       }
     }
     revalidateAllOpenDocuments();
+    workspaceManager.pruneExcludedIndexedFiles();
+    workspaceManager.triggerBackgroundIndexForWorkspaceFolders();
+    for (const doc of documents.all()) {
+      scheduleIndexUpdate(doc, true);
+    }
   });
 
   connection.onDidChangeWatchedFiles((params) => {
@@ -290,19 +450,31 @@ export function registerServerHandlers(
       if (isWatchedConfigFile(event.uri)) {
         workspaceManager.invalidateConfigForUri(event.uri);
         invalidated = true;
+      } else {
+        const isOpen = documents.get(event.uri) !== undefined;
+        workspaceManager.queueWatchedRubyFileChange(
+          event.uri,
+          event.type,
+          isOpen
+        );
       }
     }
     if (invalidated) {
+      workspaceManager.pruneExcludedIndexedFiles();
       revalidateAllOpenDocuments();
+      workspaceManager.triggerBackgroundIndexForWorkspaceFolders();
     }
   });
 
   documents.onDidOpen((event) => {
     scheduleValidation(event.document, true);
+    scheduleIndexUpdate(event.document, true);
   });
 
   documents.onDidChangeContent((event) => {
+    workspaceManager.notifyUserActivity();
     scheduleValidation(event.document, false);
+    scheduleIndexUpdate(event.document, false);
   });
 
   if (typeof documents.onWillSaveWaitUntil === "function") {
@@ -332,12 +504,20 @@ export function registerServerHandlers(
   if (typeof documents.onDidSave === "function") {
     documents.onDidSave((event) => {
       scheduleValidation(event.document, true);
+      cancelPendingIndex(event.document.uri);
+      void workspaceManager
+        .indexSavedDocument(event.document.uri, {
+          version: event.document.version,
+          text: event.document.getText(),
+        })
+        .catch(() => {});
     });
   }
 
   documents.onDidClose((event) => {
     const uri = event.document.uri;
     cancelPendingValidation(uri);
+    cancelPendingIndex(uri);
     workspaceManager.clearDocument(uri);
     connection.sendDiagnostics({ uri, diagnostics: [] });
   });
@@ -427,14 +607,105 @@ export function registerServerHandlers(
     }
   });
 
+  if (typeof connection.onDefinition === "function") {
+    connection.onDefinition(async (params) => {
+      const uri = params.textDocument.uri;
+      const doc = documents.get(uri);
+      if (!doc) return null;
+      workspaceManager.notifyUserActivity();
+      try {
+        await flushPendingIndexUpdates();
+        const latestDoc = documents.get(uri) ?? doc;
+        const result = await workspaceManager.getDefinition(
+          uri,
+          params.position,
+          { version: latestDoc.version, text: latestDoc.getText() }
+        );
+        hasShownPrismLoadError = false;
+        return result;
+      } catch (err) {
+        connection.console.error(
+          `PrismCop failed to resolve definition for ${uri}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return null;
+      }
+    });
+  }
+
+  if (typeof connection.onHover === "function") {
+    connection.onHover(async (params) => {
+      const uri = params.textDocument.uri;
+      const doc = documents.get(uri);
+      if (!doc) return null;
+      workspaceManager.notifyUserActivity();
+      try {
+        await flushPendingIndexUpdates();
+        const latestDoc = documents.get(uri) ?? doc;
+        const result = await workspaceManager.getHover(
+          uri,
+          params.position,
+          { version: latestDoc.version, text: latestDoc.getText() },
+          findOpenDocumentText
+        );
+        hasShownPrismLoadError = false;
+        return result;
+      } catch (err) {
+        connection.console.error(
+          `PrismCop failed to resolve hover for ${uri}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return null;
+      }
+    });
+  }
+
+  if (typeof connection.onWorkspaceSymbol === "function") {
+    connection.onWorkspaceSymbol(async (params) => {
+      workspaceManager.notifyUserActivity();
+      try {
+        return await workspaceManager.getWorkspaceSymbols(params.query ?? "");
+      } catch (err) {
+        connection.console.error(
+          `PrismCop failed to search workspace symbols: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return [];
+      }
+    });
+  }
+
+  if (typeof connection.onRequest === "function") {
+    connection.onRequest("prismcop/rebuildIndex", async () => {
+      const openDocs = documents.all().map((d) => ({
+        uri: d.uri,
+        version: d.version,
+        text: d.getText(),
+      }));
+      return workspaceManager.rebuildSymbolIndex(openDocs);
+    });
+  }
+
   function dispose(): void {
     for (const timer of pendingTimers.values()) {
       clearTimeout(timer);
     }
     pendingTimers.clear();
+    for (const timer of pendingIndexTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingIndexTimers.clear();
+    workspaceManager.dispose();
   }
 
-  connection.onShutdown(() => {
+  connection.onShutdown(async () => {
+    await workspaceManager
+      .getSymbolIndexManager()
+      .flushDiskCache()
+      .catch(() => {});
     dispose();
   });
 

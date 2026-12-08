@@ -2,6 +2,20 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.2] - 2026-12-08
+
+### Added
+
+- **Zero-Dependency Ruby & Rails Code Navigation MVP (`@ruby/prism` WASM):**
+  - **Featherweight Persistent Symbol Indexer & Low-Spec Scheduler (`server/src/navigation/`):** Strictly isolated per canonicalized `projectRoot`, persisting compact atomic JSON snapshots in editor `globalStorageUri` (zero repo pollution, unsaved edits kept strictly in RAM) for `<150ms` warm boots with `stat`-only `(mtimeMs, size)` incremental reconciliation, `8ms` work / `16ms` sleep CPU slicing, `app/` & `lib/` priority ordering, `1000ms` active-editing pause, `300ms` `**/*.rb` watcher burst coalescing, and a 3-project LRU / 15-minute idle RAM cap.
+  - **AST Symbol Extraction:** Extracts classes, nested/compact modules, superclasses, `include`/`extend`/`prepend` mixins (including `class << self` singleton mixins), instance & singleton methods, visibility modifiers (including `private_class_method` / `public_class_method`), constants, `attr_*`, `scope`, `delegate` (with `prefix:`), and Rails associations (`class_name:` and singularized UpperCamelCase conventions).
+  - **Go to Definition (`textDocument/definition`):** `Cmd + Click` / `Ctrl + Click` and `F12` jump across constants, lexical namespaces (including root `::`), Rails callbacks (`before_action`, `after_save`, etc.), Rails associations (`belongs_to` / `has_many`), `&:method_name` block-passes, explicit constant/`self`/receiverless calls, local & ivar assignment inference (`user = User.find(1)`), `super`, and ranked project-scoped fallback (capped at 20).
+  - **Hover Popover with Lazy Doc Comments & Clickable File Links (`textDocument/hover`):** Displays fenced Ruby signature, kind/container, lazily loaded leading `#` doc comments (keeping RAM and disk caches lean), and Markdown-escaped clickable `[relative/path.rb:line](file:///...#Lline)` links (with cross-platform macOS, Linux, and Windows `file:///C:/...` URI safety).
+  - **Workspace Symbol Search (`workspace/symbol`):** `Cmd + T` / `Ctrl + T` searches classes, modules, methods, constants, attributes, associations, and scopes across active projects (capped at 100).
+- **Dual-LSP Settings & Index Command:**
+  - Added `prismcop.navigation.enabled` (default `true`), `prismcop.navigation.hover.enabled` (default `true`), `prismcop.navigation.maxFiles` (default `5000`), and `prismcop.navigation.indexTests` (default `false`, skipping `*_spec.rb` / `*_test.rb` in background walks while preserving shared `spec/support/**` and `test/support/**` helpers).
+  - Added **`PrismCop: Rebuild Symbol Index`** (`prismcop.rebuildIndex` / `prismcop/rebuildIndex`) command (deleting the persisted disk snapshot and running a fresh scan) and `**/*.rb` file watcher.
+
 ## [0.3.1] - 2026-12-08
 
 ### Added

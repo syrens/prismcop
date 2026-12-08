@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -11,11 +12,24 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CodeActionKind,
+  type Connection,
+  type DefinitionParams,
   DiagnosticSeverity,
+  type Hover,
+  type HoverParams,
+  type InitializeParams,
+  type InitializeResult,
+  type LocationLink,
   TextDocumentEdit,
+  type TextDocuments,
+  type WorkspaceSymbol,
+  type WorkspaceSymbolParams,
 } from "vscode-languageserver/node";
+import { TextDocument } from "vscode-languageserver-textdocument";
 import { applyFixes, FixerStore } from "../server/src/fixer.js";
+import { getIndexSnapshotPath } from "../server/src/navigation/diskCache.js";
 import { SourceMapper } from "../server/src/parser.js";
+import { registerServerHandlers } from "../server/src/server.js";
 import {
   isWatchedConfigFile,
   WorkspaceManager,
@@ -418,5 +432,196 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
     expect(
       syntaxActions.some((a) => a.title.includes("Lint/Syntax"))
     ).toBe(false);
+  });
+
+  it("handles end-to-end LSP textDocument/definition, textDocument/hover, workspace/symbol, and prismcop/rebuildIndex (v0.3.2)", async () => {
+    process.env["PRISMCOP_TEST_NO_AUTOSTART"] = "1";
+    const root = createTempDir("prismcop-lsp-nav-");
+    writeFileSync(path.join(root, ".ruby-version"), "3.3.0\n", "utf8");
+    mkdirSync(path.join(root, "app/services"), { recursive: true });
+
+    const serviceAbs = path.join(root, "app/services/order_sync_service.rb");
+    const callerAbs = path.join(root, "app/services/runner.rb");
+    writeFileSync(
+      serviceAbs,
+      [
+        "# Syncs orders cleanly.",
+        "class OrderSyncService",
+        "  # Execute sync.",
+        "  def self.call(order_id)",
+        "    order_id",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    const callerText = "OrderSyncService.call(42)\n";
+    writeFileSync(callerAbs, callerText, "utf8");
+
+    const folderUri = pathToFileURL(root).href;
+    const callerUri = pathToFileURL(callerAbs).href;
+    const serviceUri = pathToFileURL(serviceAbs).href;
+
+    const openDocs = new Map<string, TextDocument>();
+    const openListeners: Array<(e: { document: TextDocument }) => void> = [];
+    let initHandler: ((p: InitializeParams) => InitializeResult) | undefined;
+    let initializedHandler: (() => Promise<void> | void) | undefined;
+    let definitionHandler:
+      | ((p: DefinitionParams) => Promise<LocationLink[] | null>)
+      | undefined;
+    let hoverHandler: ((p: HoverParams) => Promise<Hover | null>) | undefined;
+    let wsSymbolHandler:
+      | ((p: WorkspaceSymbolParams) => Promise<WorkspaceSymbol[]>)
+      | undefined;
+    const customRequests = new Map<string, () => Promise<unknown>>();
+
+    const mockDocuments = {
+      get: (uri: string) => openDocs.get(uri),
+      all: () => [...openDocs.values()],
+      onDidOpen: (cb: (e: { document: TextDocument }) => void) => {
+        openListeners.push(cb);
+      },
+      onDidChangeContent: () => {},
+      onDidClose: () => {},
+    } as unknown as TextDocuments<TextDocument>;
+
+    const mockConnection = {
+      onInitialize: (cb: (p: InitializeParams) => InitializeResult) => {
+        initHandler = cb;
+      },
+      onInitialized: (cb: () => Promise<void> | void) => {
+        initializedHandler = cb;
+      },
+      onDidChangeConfiguration: () => {},
+      onDidChangeWatchedFiles: () => {},
+      onCodeAction: () => {},
+      onDocumentSymbol: () => {},
+      onDefinition: (
+        cb: (p: DefinitionParams) => Promise<LocationLink[] | null>
+      ) => {
+        definitionHandler = cb;
+      },
+      onHover: (cb: (p: HoverParams) => Promise<Hover | null>) => {
+        hoverHandler = cb;
+      },
+      onWorkspaceSymbol: (
+        cb: (p: WorkspaceSymbolParams) => Promise<WorkspaceSymbol[]>
+      ) => {
+        wsSymbolHandler = cb;
+      },
+      onRequest: (method: string, cb: () => Promise<unknown>) => {
+        customRequests.set(method, cb);
+      },
+      onShutdown: () => {},
+      sendDiagnostics: () => {},
+      window: { showErrorMessage: () => {}, showWarningMessage: () => {} },
+      console: { error: () => {} },
+      workspace: {
+        onDidChangeWorkspaceFolders: () => {},
+        getWorkspaceFolders: async () => [],
+        getConfiguration: async () => ({}),
+      },
+    } as unknown as Connection;
+
+    const storageDir = createTempDir("prismcop-lsp-storage-");
+    const { workspaceManager, dispose } = registerServerHandlers(
+      mockConnection,
+      mockDocuments,
+      {
+        debounceMs: 0,
+      }
+    );
+
+    const initResult = initHandler!({
+      processId: null,
+      rootUri: folderUri,
+      initializationOptions: { storagePath: storageDir },
+      capabilities: {
+        workspace: { configuration: true, workspaceFolders: true },
+      },
+      workspaceFolders: [{ uri: folderUri, name: "repo" }],
+    });
+    expect(initResult.capabilities.definitionProvider).toBe(true);
+    expect(initResult.capabilities.hoverProvider).toBe(true);
+    expect(initResult.capabilities.workspaceSymbolProvider).toBe(true);
+    expect(workspaceManager.getSymbolIndexManager().getStoragePath()).toBe(
+      storageDir
+    );
+
+    await initializedHandler!();
+
+    const doc = TextDocument.create(callerUri, "ruby", 1, callerText);
+    openDocs.set(callerUri, doc);
+    for (const l of openListeners) l({ document: doc });
+
+    // textDocument/definition on `call` (line 0, char 18)
+    const defs = await definitionHandler!({
+      textDocument: { uri: callerUri },
+      position: { line: 0, character: 18 },
+    });
+    expect(defs).toHaveLength(1);
+    expect(defs![0]!.targetUri).toBe(serviceUri);
+    expect(defs![0]!.targetRange.start.line).toBe(3);
+
+    // textDocument/hover on `call` (lazy disk read)
+    const hover = await hoverHandler!({
+      textDocument: { uri: callerUri },
+      position: { line: 0, character: 18 },
+    });
+    expect(hover).not.toBeNull();
+    const hoverMd = (hover!.contents as { value: string }).value;
+    expect(hoverMd).toContain("def self.call(order_id)");
+    expect(hoverMd).toContain("Execute sync.");
+    expect(hoverMd).toContain(`${serviceUri}#L4`);
+
+    // Hover reads live doc comment when target file is open in TextDocuments with unsaved edit
+    const dirtyServiceDoc = TextDocument.create(
+      serviceUri,
+      "ruby",
+      2,
+      [
+        "# Sync orders.",
+        "class OrderSyncService",
+        "  # Live unsaved hover doc.",
+        "  def self.call(order_id)",
+        "    order_id",
+        "  end",
+        "end",
+        "",
+      ].join("\n")
+    );
+    openDocs.set(serviceUri, dirtyServiceDoc);
+    const liveHover = await hoverHandler!({
+      textDocument: { uri: callerUri },
+      position: { line: 0, character: 18 },
+    });
+    expect((liveHover!.contents as { value: string }).value).toContain(
+      "Live unsaved hover doc."
+    );
+    openDocs.delete(serviceUri);
+
+    // Disk snapshot persists cleanly under globalStorageUri/index/<hash>.json
+    await workspaceManager.getSymbolIndexManager().flushDiskCache(root);
+    const snapshotPath = getIndexSnapshotPath(storageDir, root);
+    expect(existsSync(snapshotPath)).toBe(true);
+
+    // workspace/symbol
+    const symbols = await wsSymbolHandler!({ query: "OrderSync" });
+    expect(symbols.some((s) => s.name === "OrderSyncService")).toBe(true);
+
+    // prismcop/rebuildIndex custom request clears disk cache and rebuilds
+    const rebuildHandler = customRequests.get("prismcop/rebuildIndex");
+    expect(rebuildHandler).toBeDefined();
+    const stats = (await rebuildHandler!()) as {
+      projectsIndexed: number;
+      filesIndexed: number;
+    };
+    expect(stats.projectsIndexed).toBeGreaterThanOrEqual(1);
+    expect(stats.filesIndexed).toBeGreaterThanOrEqual(2);
+    await workspaceManager.getSymbolIndexManager().flushDiskCache(root);
+    expect(existsSync(snapshotPath)).toBe(true);
+
+    dispose();
   });
 });
