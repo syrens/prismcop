@@ -2,9 +2,30 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
-## [0.3.0] - 2026-12-06
+## [0.3.1] - 2026-12-08
 
 ### Added
+
+- **Single-Window Multi-Project Resolution & Windows Path Safety:**
+  - Enhanced upward per-file project root discovery (`findProjectRoot`) and per-project config caching so opening a single parent folder containing multiple Ruby/Rails repositories (e.g., Ruby `2.1.5`, `2.6.3`, `3.2.2`, and `4.0.10`) resolves each project's independent `TargetRubyVersion`, `TargetRailsVersion`, and config overrides automatically with zero restart.
+  - Added `normalizePosixPath` and Windows drive-letter path/URI normalization (`file:///C:/...` and backslash paths) so `Include`/`Exclude` globs behave identically across Windows, macOS, and Linux.
+  - Added `.prismcop_todo.yml` to live config file watching (`DidChangeWatchedFiles` and client `FileSystemWatcher`) for instant cache invalidation and re-validation.
+- **Ruby `4.0+` Support:** Verified unclamped `TargetRubyVersion` (`4.0` / `4.0.x`) resolution and audited all `SyntaxCompat/*` rules against Ruby `4.0` syntax (`it`, endless methods, pattern matching, anonymous `&` block forwarding) with zero false compatibility warnings.
+- **Legacy Repo Onboarding (`inherit_from` & CLI `--auto-gen-config`):**
+  - Enhanced `inherit_from` resolution (single path or array, cycle detection, deduplicated POSIX `Exclude` union merging by default, and non-fatal warnings for missing inherited files).
+  - Added standalone CLI `--auto-gen-config` flag to generate `.prismcop_todo.yml` (ignoring stale todo exclusions) and non-destructively wire `inherit_from: .prismcop_todo.yml` into `.prismcop.yml`.
+- **Guardrail Cops & Original Mentorship Guides (59 Total Cops):**
+  - Added **`Rails/HttpPositionalArguments`** (`Warning`, `minRailsVersion: 5.0`, scoped to `spec/**/*` and `test/**/*`) with safe auto-correction (`get :show, id: 1` → `get :show, params: { id: 1 }`), `routes.draw` / receiver guards, and mentorship guide (`docs/cops/rails/http_positional_arguments.md`).
+  - Upgraded **`Lint/RescueException`** to exempt explicit bare `raise` re-raises, explain `SystemExit`/`SignalException`/`Interrupt` shutdown traps, and link to `docs/cops/lint/rescue_exception.md`.
+- **Editor Ergonomics & Packaging Hygiene:**
+  - Guaranteed deterministic Quick Fix ordering with primary safe auto-fixes (`isPreferred: true`) always first, ahead of unsafe fixes and inline disable actions.
+  - Added **`PrismCop: Restart Server`** (`prismcop.restartServer`) command to cleanly restart the language server and refresh the Status Bar.
+  - Added `"package:vsix"` npm script and updated `.vscodeignore` so `docs/cops/**` and `docs/images/**` are packaged in the VSIX while keeping tests, Docker files, and specs excluded.
+
+## [0.3.0] - 2026-12-07
+
+### Added
+
 - **Save-Time Code Analyzer, Formatter & Live Status Bar (RuboCop LSP Parity):**
   - Added `prismcop.autocorrect` (default `true`, runs multi-pass auto-corrections on save via `willSaveWaitUntil`), `prismcop.safeAutocorrect` (default `true`, safe-only `-a` vs. all `-A` fixes), and `prismcop.lintMode` (default `false`, runs only `Lint/*` and `Security/*` cops).
   - Implemented LSP `textDocument/formatting` (`onDocumentFormatting`) for **Format Document** and `editor.formatOnSave`.
@@ -27,11 +48,13 @@ All notable changes to **PrismCop** will be documented in this file.
   - Added multi-core `node:worker_threads` parallel execution (`cli/src/worker.ts`, `dist/cli-worker.js`) auto-activating up to `min(CPUs, 8)` workers at `>= 32` uncached files (override with `--parallel <n>` or `--parallel 1` to disable).
 
 ### Fixed
+
 - Hardened config discovery (stopping upward traversal at `.git` boundaries), per-subproject CLI config resolution, strict malformed YAML exit code `2`, multibyte UTF-8 offset handling in `Style/FrozenStringLiteralComment`, `Performance/Detect` `.last` rewrite safety (`reverse_each.detect`, unsafe), multi-pass CLI auto-correct convergence, tab-aligned caret frames, heredoc opening-line trailing whitespace detection, and WASI `ExperimentalWarning` suppression in bundled CLI and worker threads.
 
 ## [0.2.0] - 2026-12-06
 
 ### Added
+
 - **Zero-Ruby CI CLI (`prismcop` / `dist/cli.js`):** Standalone executable bundled with `@ruby/prism` WASM sharing the exact LSP linting engine, supporting `--format text|json|github` (with `^^^` caret frames and `GITHUB_ACTIONS` auto-detection), `--auto-correct` (`-a`), `--only`, `--except`, `--config`, `--target-ruby-version`, `--fail-level`, `--no-color`, `--stdin`, and standard RuboCop exit codes (`0`, `1`, `2`).
 - **6 New Cops with Safe Auto-Fixes:** `Style/FrozenStringLiteralComment`, `Layout/TrailingWhitespace`, `Style/RedundantReturn`, `Performance/Detect`, `Performance/Count`, and `Performance/FlatMap`.
 - **Enhanced LSP Quick-Fixes:** Safe multi-line expansion auto-fix for `SyntaxCompat/EndlessMethod` and universal `Disable <Cop/Name> for this line` quick-fix action on every suppressible diagnostic.
@@ -41,16 +64,19 @@ All notable changes to **PrismCop** will be documented in this file.
 ## [0.1.2] - 2026-12-06
 
 ### Added
+
 - Real-time Ruby syntax error diagnostics (`Lint/Syntax`) mapped directly from `@ruby/prism` `parseResult.errors` (including unclosed `def`, class, module, and block definitions) while keeping fault-tolerant rule execution intact.
 
 ## [0.1.1] - 2026-12-06
 
 ### Added
+
 - Added PrismCop extension logo icon.
 
 ## [0.1.0] - 2026-12-06
 
 ### Added
+
 - Zero-dependency Ruby & Ruby on Rails Language Server powered by `@ruby/prism` WebAssembly (`~2.1.0`).
 - Multi-Ruby target version detection (`2.1` through `3.4+`) across VS Code resource settings, `.rubocop.yml`, `.ruby-version`, `.tool-versions`, `Gemfile.lock`, and `Gemfile`.
 - `.rubocop.yml` compatibility including local `inherit_from` (`.rubocop_todo.yml`), `AllCops.Exclude`, default vendor/tmp/git exclusions, per-cop `Exclude`/`Include` globs, department-level disables, `Severity` overrides, and `!ruby/*` YAML tag tolerance.

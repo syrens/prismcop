@@ -76,5 +76,6 @@ export interface WorkspaceConfig {
   copIncludePatterns?: Map<string, string[]>;
   copOptions?: Map<string, Record<string, unknown>>;
   configDir?: string;
+  loadedConfigPaths?: ReadonlySet<string>;
   lintMode?: boolean;
 }

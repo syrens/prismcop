@@ -27,6 +27,7 @@ import { enumHashRule } from "./rails/enumHash.js";
 import { environmentVariableAccessRule } from "./rails/environmentVariableAccess.js";
 import { findEachRule } from "./rails/findEach.js";
 import { hasManyOrHasOneDependentRule } from "./rails/hasManyOrHasOneDependent.js";
+import { httpPositionalArgumentsRule } from "./rails/httpPositionalArguments.js";
 import { httpStatusRule } from "./rails/httpStatus.js";
 import { outputRule } from "./rails/output.js";
 import { outputSafetyRule } from "./rails/outputSafety.js";
@@ -102,6 +103,7 @@ export const RAILS_RULES: readonly LintRule[] = [
   findEachRule,
   pluckRule,
   whereExistsRule,
+  httpPositionalArgumentsRule,
   httpStatusRule,
   saveBangRule,
   skipsModelValidationsRule,

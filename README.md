@@ -16,19 +16,21 @@ Inspired by [RuboCop](https://rubocop.org/) and the community Ruby & Rails Style
 - **Zero-Dependency Document Symbol Outline (`textDocument/documentSymbol`):** Native Outline and Breadcrumbs navigation for Ruby modules, classes (with superclass details), instance/singleton methods (with parameter signatures), and Rails DSL declarations (`scope`, `before_action`, `after_action`, `around_action`, `has_many`, `has_one`, `belongs_to`, `validates`, `validate`) using the already-parsed Prism AST.
 - **Fast Incremental & Multi-Core CLI:** Built-in SHA-256 content-hash cache (`.prismcop_cache`) and `node:worker_threads` parallel scanning (auto-enabled at `>= 32` uncached files, up to 8 workers) with zero extra dependencies.
 - **Real-Time Syntax Error Diagnostics (`Lint/Syntax`):** Surfaces `@ruby/prism` parse errors (unclosed `def`/`class`/`module`/blocks, malformed expressions) immediately on keystroke without crashing the rule runner.
-- **Multi-Ruby (`2.1.5` → `3.4+`) & Multi-Rails (`3.2` → `8.x`) Version Awareness:**
-  - Resolves `TargetRubyVersion` in priority order: `prismcop.targetRubyVersion` / `--target-ruby-version` → `.prismcop.yml`/`.rubocop.yml` (`AllCops.TargetRubyVersion`) → `.ruby-version`/`.tool-versions` → `Gemfile.lock`/`Gemfile` → fallback `3.3`.
-  - Resolves `TargetRailsVersion` in priority order: `prismcop.targetRailsVersion` / `--target-rails-version` → `.prismcop.yml`/`.rubocop.yml` (`AllCops.TargetRailsVersion`) → `Gemfile.lock` (`rails`/`railties`/`activerecord`) → `Gemfile`.
+- **Multi-Ruby (`2.1.5` → `4.0+`) & Multi-Rails (`3.2` → `8.x`) Per-Project Version Awareness:**
+  - Supports both Multi-Root Workspaces and **single-window multi-project folders** via upward per-file root discovery (`findProjectRoot`), per-project config caching, Windows backslash/drive URI normalization, and live watching of `.prismcop.yml`, `.prismcop_todo.yml`, `.rubocop.yml`, `.ruby-version`, and `Gemfile.lock`.
+  - Resolves `TargetRubyVersion` (`2.1` through `4.0+`) in priority order: `prismcop.targetRubyVersion` / `--target-ruby-version` → `.prismcop.yml`/`.rubocop.yml` (`AllCops.TargetRubyVersion`) → `.ruby-version`/`.tool-versions` → `Gemfile.lock`/`Gemfile` → fallback `3.3`.
+  - Resolves `TargetRailsVersion` (`3.2` through `8.x`) in priority order: `prismcop.targetRailsVersion` / `--target-rails-version` → `.prismcop.yml`/`.rubocop.yml` (`AllCops.TargetRailsVersion`) → `Gemfile.lock` (`rails`/`railties`/`activerecord`) → `Gemfile`.
   - Automatically skips version-incompatible cops unless explicitly forced via `--only`, and ignores unknown third-party RuboCop keys (such as `RSpec/*` or `FactoryBot/*`) cleanly with zero warnings.
-- **Drop-In RuboCop Compatibility:**
+- **Drop-In RuboCop Compatibility & Legacy Onboarding:**
   - Walks upward for `.prismcop.yml` (preferred) or `.rubocop.yml` (stopping cleanly at `.git` boundaries), plus explicit `prismcop.configPath` / `--config`.
-  - Supports local `inherit_from` (e.g., `.rubocop_todo.yml`), `AllCops: Exclude`, per-cop `Exclude`/`Include` globs, cop/department `Enabled: false`, `EnforcedStyle`, and `Severity` overrides.
+  - Supports local `inherit_from` (single path or array, cycle-safe, deduplicated `Exclude` union merging) and **`npx prismcop --auto-gen-config`** to baseline legacy repositories into `.prismcop_todo.yml` in one command.
   - Excludes `vendor/**`, `node_modules/**`, `tmp/**`, `log/**`, `db/schema.rb`, `bin/**`, and `.git/**` by default.
   - Honors inline `# rubocop:disable` and `# prismcop:disable` (`enable` and `todo` variants) for cops, departments, and `all` (`Lint/Syntax` is always non-suppressible).
-- **Safe & Unsafe Quick-Fix Tiers + One-Click Disable:**
+- **Preferred Quick-Fix Ordering, Safe/Unsafe Tiers & Restart Command:**
+  - Primary safe auto-fixes are marked `isPreferred: true` and always ordered first ahead of unsafe fixes and **`Disable <Cop/Name> for this line`** actions.
   - **`source.fixAll`** and CLI **`--auto-correct`** apply only syntax-preserving safe fixes by default (`prismcop.fixAll.includeUnsafe: false`) using document-versioned `TextDocumentEdit`s.
   - Behavior-changing fixes remain available via **Quick Fix** (`Cmd + .` / `Ctrl + .`), clearly labeled `(unsafe)`.
-  - Every suppressible diagnostic also offers **`Disable <Cop/Name> for this line`** to append or merge an inline `# rubocop:disable` comment.
+  - Run **`PrismCop: Restart Server`** (`prismcop.restartServer`) from the Command Palette anytime to cleanly restart the language server and refresh the Status Bar.
 
 ---
 
@@ -56,6 +58,9 @@ Run PrismCop directly in CI or pre-commit hooks without installing Ruby or `rubo
 # Scan the current workspace with RuboCop-style ^^^ caret frames (cached + auto-parallel)
 npx prismcop .
 
+# Baseline a legacy repository into .prismcop_todo.yml and wire .prismcop.yml
+npx prismcop --auto-gen-config
+
 # Apply safe auto-fixes in-place
 npx prismcop --auto-correct app/
 
@@ -79,10 +84,11 @@ cat app/models/user.rb | npx prismcop --stdin app/models/user.rb
 | `[paths...]`             | —     | Default: `.`                                        | Files or directories to scan (`.rb`, `.rake`, `Gemfile`, `Rakefile`, `.ru`, `.gemspec`).                          |
 | `--format`               | `-f`  | `text` \| `json` \| `github` (default: `text`)      | Output formatter. Auto-switches to `github` when `GITHUB_ACTIONS=true` and `-f` is omitted.                       |
 | `--auto-correct`         | `-a`  | Boolean (`false`)                                   | Apply safe auto-fixes in-place to scanned files (automatically bypasses cache).                                   |
+| `--auto-gen-config`      | —     | Boolean (`false`)                                   | Scan ignoring existing `.prismcop_todo.yml`, generate `.prismcop_todo.yml`, and wire `inherit_from` in `.prismcop.yml`. |
 | `--only`                 | —     | Comma-separated cops                                | Run only specified cops or departments (e.g., `--only Performance/Detect,Lint/Syntax`).                           |
 | `--except`               | —     | Comma-separated cops                                | Exclude specified cops or departments.                                                                            |
 | `--config`               | `-c`  | File path                                           | Explicit path to `.prismcop.yml` or `.rubocop.yml`.                                                               |
-| `--target-ruby-version`  | —     | e.g., `2.1`, `3.2`, `3.4`                           | Override auto-detected Ruby version for version-gated cops.                                                       |
+| `--target-ruby-version`  | —     | e.g., `2.1`, `3.2`, `4.0`                           | Override auto-detected Ruby version for version-gated cops.                                                       |
 | `--target-rails-version` | —     | e.g., `3.2`, `5.2`, `7.1`, `8.0`                    | Override auto-detected Rails version for Rails version-gated cops.                                                |
 | `--fail-level`           | —     | `convention` \| `warning` \| `error` (`convention`) | Minimum offense severity required to exit with code `1`.                                                          |
 | `--cache` / `--no-cache` | —     | Default: enabled                                    | Enable or disable SHA-256 content-hash caching (`.prismcop_cache`). Bypassed for `-a` and `--stdin`.              |
@@ -90,28 +96,28 @@ cat app/models/user.rb | npx prismcop --stdin app/models/user.rb
 | `--parallel`             | —     | Positive integer (default: auto)                    | Number of `worker_threads` workers. Auto-activates `min(CPUs, 8)` at `>= 32` uncached files; pass `1` to disable. |
 | `--no-color`             | —     | Boolean (`false`)                                   | Disable ANSI colors in `text` output (auto-disabled when stdout is not a TTY).                                    |
 | `--stdin`                | —     | `<filename>`                                        | Read Ruby source from `stdin` using `<filename>` as the virtual path.                                             |
-| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.0` and exit `0`.                                                                             |
+| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.1` and exit `0`.                                                                             |
 | `--help`                 | `-h`  | —                                                   | Print CLI usage and exit `0`.                                                                                     |
 
 **Exit Codes:** `0` (clean / all offenses resolved), `1` (unfixed offenses at or above `--fail-level`), `2` (invalid CLI args, unreadable path, or malformed YAML config).
 
 ---
 
-## Ruby (`2.1.5`–`3.4+`) & Rails (`3.2`–`8.x`) Compatibility Matrix
+## Ruby (`2.1.5`–`4.0+`) & Rails (`3.2`–`8.x`) Compatibility Matrix
 
 | Target Version        | Automatically Enabled / Gated Behavior                                                                                                                                                                                                                                              |
 | :-------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Ruby `2.1`–`2.2`**  | Enables `SyntaxCompat/SafeNavigation`, `SyntaxCompat/SquigglyHeredoc`, `SyntaxCompat/NumberedParameters`, `SyntaxCompat/PatternMatching`, `SyntaxCompat/EndlessMethod`, `SyntaxCompat/HashValueOmission`, `Security/YAMLLoad`. Skips `Style/FrozenStringLiteralComment` (`>= 2.3`). |
 | **Ruby `2.3`–`2.6`**  | Enables `Style/FrozenStringLiteralComment` (`>= 2.3`), `SyntaxCompat/NumberedParameters`, `SyntaxCompat/PatternMatching`, `SyntaxCompat/EndlessMethod`, `SyntaxCompat/HashValueOmission`, `Security/YAMLLoad`.                                                                      |
 | **Ruby `2.7`–`3.0`**  | Enables `SyntaxCompat/EndlessMethod` (`<= 2.7`), `SyntaxCompat/HashValueOmission` (`<= 3.0`), `Security/YAMLLoad` (`<= 3.0`).                                                                                                                                                       |
-| **Ruby `3.1`–`3.4+`** | All modern Ruby syntax accepted; Psych 4 `YAML.load` safe by default (`Security/YAMLLoad` skipped).                                                                                                                                                                                 |
-| **Rails `3.2`**       | Skips `Rails/PermitAllParameters` (`>= 4.0`, pre-Strong Parameters) and `Rails/EnumHash` (`>= 4.1`, pre-ActiveRecord::Enum).                                                                                                                                                        |
-| **Rails `4.0`**       | Enables `Rails/PermitAllParameters`; skips `Rails/EnumHash` (`>= 4.1`).                                                                                                                                                                                                             |
-| **Rails `4.1`–`8.x`** | Enables full `Rails/*` suite including `Rails/EnumHash` (supporting both keyword `enum status: [...]` and Rails 7+/8 positional `enum :status, [...]`).                                                                                                                             |
+| **Ruby `3.1`–`4.0+`** | All modern Ruby `3.x`/`4.0+` syntax (`it`, `&` forwarding, endless methods, pattern matching) accepted with zero false compatibility warnings; Psych 4 `YAML.load` safe by default (`Security/YAMLLoad` skipped).                                                                   |
+| **Rails `3.2`**       | Skips `Rails/PermitAllParameters` (`>= 4.0`), `Rails/EnumHash` (`>= 4.1`), and `Rails/HttpPositionalArguments` (`>= 5.0`).                                                                                                                                                          |
+| **Rails `4.0`–`4.2`** | Enables `Rails/PermitAllParameters` (`>= 4.0`) and `Rails/EnumHash` (`>= 4.1`); skips `Rails/HttpPositionalArguments` (`>= 5.0`).                                                                                                                                                   |
+| **Rails `5.0`–`8.x`** | Enables full `Rails/*` suite including `Rails/HttpPositionalArguments` and `Rails/EnumHash` (supporting both keyword `enum status: [...]` and Rails 7+/8 positional `enum :status, [...]`).                                                                                         |
 
 ---
 
-## Included Rules (`v0.3.0` — 58 Total Cops across 11 Departments: 57 Rules + `Lint/Syntax`)
+## Included Rules (`v0.3.1` — 59 Total Cops across 11 Departments: 58 Rules + `Lint/Syntax`)
 
 ### `SyntaxCompat/*` — Multi-Ruby Compatibility Guards (6)
 
@@ -162,7 +168,7 @@ cat app/models/user.rb | npx prismcop --stdin app/models/user.rb
 | `Lint/EmptyEnsure`           | Flags empty `ensure` blocks.                                                                                                   | —                                                                        | —                                                  |
 | `Lint/FloatComparison`       | Flags exact `==` / `!=` comparisons against floating-point literals.                                                           | —                                                                        | —                                                  |
 | `Lint/PredicateReturn`       | Flags predicate methods (`def foo?`) returning non-boolean literals and pure boolean methods (`def foo`) missing a `?` suffix. | —                                                                        | [Guide](docs/cops/lint/predicate_return.md)        |
-| `Lint/RescueException`       | Flags `rescue Exception`.                                                                                                      | Unsafe (`StandardError`)                                                 | —                                                  |
+| `Lint/RescueException`       | Flags `rescue Exception` and `rescue ::Exception` (exempts explicit bare `raise` re-raises).                                   | Unsafe (`StandardError`)                                                 | [Guide](docs/cops/lint/rescue_exception.md)        |
 | `Lint/SuppressedException`   | Flags empty `rescue` blocks (without an explanatory comment) and inline `expr rescue nil`.                                     | —                                                                        | [Guide](docs/cops/lint/suppressed_exception.md)    |
 | `Lint/UnreachableCode`       | Flags statements after unconditional `return`, `raise`, `break`, or `next`.                                                    | —                                                                        | [Guide](docs/cops/lint/unreachable_code.md)        |
 | `Lint/UnusedMethodArgument`  | Flags unused method parameters (skipping empty bodies, forwarding `super`, and `_`-prefixed names).                            | Safe (prefixes `_` on positional/rest/block args); Unsafe (keyword args) | [Guide](docs/cops/lint/unused_method_argument.md)  |
@@ -170,7 +176,7 @@ cat app/models/user.rb | npx prismcop --stdin app/models/user.rb
 | `Lint/UselessAssignment`     | Flags local variable assignments never read before scope exit or reassignment.                                                 | —                                                                        | [Guide](docs/cops/lint/useless_assignment.md)      |
 | `Lint/Void`                  | Flags pure literals, variable reads, and non-mutating binary expressions used in void context.                                 | —                                                                        | [Guide](docs/cops/lint/void.md)                    |
 
-### `Rails/*` — ActiveRecord, Security, Performance & Correctness (15)
+### `Rails/*` — ActiveRecord, Security, Performance & Correctness (16)
 
 | Rule                              | Target Rails | Description                                                                                                              | Auto-Fix                                                                                             | Guide                                                     |
 | :-------------------------------- | :----------- | :----------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- | :-------------------------------------------------------- |
@@ -180,6 +186,7 @@ cat app/models/user.rb | npx prismcop --stdin app/models/user.rb
 | `Rails/FindEach`                  | All          | Flags `.all.each { ... }` and `.where(...).each { ... }` on ActiveRecord scopes.                                         | Safe (`.all.each` → `.find_each`); Unsafe (`.where(...).each`)                                       | [Guide](docs/cops/rails/find_each.md)                     |
 | `Rails/Pluck`                     | All          | Flags `.map(&:attr)`, `.map { \|x\| x.attr }`, and `.map { \|x\| x[:col] }` on ActiveRecord scopes.                      | Unsafe (`.pluck(:attr)`)                                                                             | [Guide](docs/cops/rails/pluck.md)                         |
 | `Rails/WhereExists`               | All          | Flags `.where(...).exists?`, `.where(...).any?`, and `.where(...).present?`.                                             | Safe (Hash/Array `.where(...).exists?` → `.exists?(...)`); Unsafe (multi-arg SQL → `exists?([...])`) | [Guide](docs/cops/rails/where_exists.md)                  |
+| `Rails/HttpPositionalArguments`   | `>= 5.0`     | Flags Rails 4-style positional hash args in HTTP test helpers (`get`, `post`, etc.) in `spec/**/*` and `test/**/*`.      | Safe (`params: { ... }`, `headers: { ... }`)                                                         | [Guide](docs/cops/rails/http_positional_arguments.md)     |
 | `Rails/HttpStatus`                | All          | Flags numeric HTTP status codes in `render` / `head` inside `app/controllers/`.                                          | Unsafe (symbolic Rack status)                                                                        | —                                                         |
 | `Rails/SaveBang`                  | All          | Flags unchecked `.save`, `.create`, and `.update` calls in services, jobs, workers, and operations.                      | Unsafe (`.save!`, `.create!`, `.update!`)                                                            | [Guide](docs/cops/rails/save_bang.md)                     |
 | `Rails/SkipsModelValidations`     | All          | Flags `update_all`, `update_column`, `update_columns`, `delete_all`, `toggle!`, `touch`, `increment!`, and `decrement!`. | —                                                                                                    | [Guide](docs/cops/rails/skips_model_validations.md)       |
@@ -231,7 +238,7 @@ cat app/models/user.rb | npx prismcop --stdin app/models/user.rb
 | `prismcop.autocorrect`          | `true`  | Automatically apply auto-corrections when saving a Ruby file (`willSaveWaitUntil`).                         |
 | `prismcop.safeAutocorrect`      | `true`  | When `true`, apply only safe auto-corrections (`rubocop -a`); when `false`, apply all fixes (`rubocop -A`). |
 | `prismcop.lintMode`             | `false` | When `true`, run only `Lint/*` and `Security/*` cops.                                                       |
-| `prismcop.targetRubyVersion`    | `null`  | Explicit target Ruby version (e.g., `"2.6"`, `"3.2"`, `"3.4"`). Auto-detected when `null`.                  |
+| `prismcop.targetRubyVersion`    | `null`  | Explicit target Ruby version (e.g., `"2.6"`, `"3.2"`, `"4.0"`). Auto-detected when `null`.                  |
 | `prismcop.targetRailsVersion`   | `null`  | Explicit target Rails version (e.g., `"3.2"`, `"5.2"`, `"7.1"`, `"8.0"`). Auto-detected when `null`.        |
 | `prismcop.configPath`           | `null`  | Optional explicit path to a `.prismcop.yml` or `.rubocop.yml` configuration file.                           |
 | `prismcop.fixAll.includeUnsafe` | `false` | Include `(unsafe)` behavior-changing fixes when running `source.fixAll`.                                    |

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
 import { minimatch } from "minimatch";
@@ -46,6 +46,8 @@ export interface LoadWorkspaceConfigOptions {
   targetRailsVersion?: string | number | null;
   strictConfig?: boolean;
   onWarning?: (message: string) => void;
+  onError?: (message: string) => void;
+  ignoreInheritBasenames?: readonly string[];
 }
 
 export function resetConfigWarningsForTests(): void {
@@ -61,6 +63,11 @@ export function canonicalizePath(
   inputPath: string,
   realpathFn: (p: string) => string = realpathSync.native
 ): string {
+  if (process.platform !== "win32" && isWindowsDrivePath(inputPath)) {
+    const normalized = normalizePosixPath(inputPath).replace(/\/+$/, "");
+    return normalized.length === 2 ? `${normalized}/` : normalized;
+  }
+
   const resolved = path.resolve(inputPath);
   const tail: string[] = [];
   let current = resolved;
@@ -83,27 +90,85 @@ export function canonicalizePath(
 
 /**
  * Produces a normalized comparison key for file/folder paths, applying
- * `realpathSync.native` and case-folding on macOS/Windows.
+ * `realpathSync.native` and case-folding on macOS/Windows and Windows drive paths.
  */
 export function normalizePathKey(
   inputPath: string,
   caseInsensitive: boolean = CASE_INSENSITIVE_FS
 ): string {
+  const isWinDrive = isWindowsDrivePath(inputPath);
   const canonical = canonicalizePath(inputPath);
-  return caseInsensitive ? canonical.toLowerCase() : canonical;
+  return caseInsensitive || isWinDrive ? canonical.toLowerCase() : canonical;
+}
+
+/**
+ * Returns true if `childPath` equals `parentPath` or resides inside `parentPath`
+ * on a path-separator boundary (case-insensitive on macOS/Windows and Windows drive paths).
+ */
+export function isPathInside(childPath: string, parentPath: string): boolean {
+  const childKey = normalizePosixPath(normalizePathKey(childPath));
+  const parentKey = normalizePosixPath(normalizePathKey(parentPath));
+  if (childKey === parentKey) return true;
+  const trimmedParent = parentKey.replace(/\/+$/, "");
+  const trimmedChild = childKey.replace(/\/+$/, "");
+  if (trimmedChild === trimmedParent) return true;
+  const prefix = trimmedParent.length === 0 ? "/" : `${trimmedParent}/`;
+  return trimmedChild.startsWith(prefix);
+}
+
+/**
+ * Converts Windows backslash separators to POSIX forward slashes for uniform
+ * glob matching across Windows, macOS, and Linux.
+ */
+export function normalizePosixPath(p: string): string {
+  return p.replace(/\\/g, "/");
+}
+
+/**
+ * Returns true if `p` starts with a Windows drive prefix such as `C:\` or `C:/`.
+ */
+export function isWindowsDrivePath(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p);
 }
 
 /**
  * Computes a forward-slash path of `targetPath` relative to `rootDir`, safely
- * handling symlinks and case differences on macOS/Windows.
+ * handling Windows drive paths, symlinks, and case differences on macOS/Windows.
  */
 export function computeRelativePath(
   rootDir: string,
   targetPath: string,
   caseInsensitive: boolean = CASE_INSENSITIVE_FS
 ): string {
+  if (isWindowsDrivePath(targetPath) || isWindowsDrivePath(rootDir)) {
+    const normTarget = normalizePosixPath(targetPath);
+    if (!rootDir) {
+      return path.posix.basename(normTarget);
+    }
+    const normRoot = normalizePosixPath(rootDir).replace(/\/+$/, "");
+    const rootLower = normRoot.toLowerCase();
+    const targetLower = normTarget.toLowerCase();
+    if (targetLower === rootLower) {
+      return "";
+    }
+    if (targetLower.startsWith(`${rootLower}/`)) {
+      return normTarget.slice(normRoot.length + 1);
+    }
+    const sameDrive =
+      isWindowsDrivePath(normRoot) &&
+      isWindowsDrivePath(normTarget) &&
+      normRoot[0]!.toLowerCase() === normTarget[0]!.toLowerCase();
+    if (sameDrive) {
+      return path.posix.relative(
+        normRoot.slice(2) || "/",
+        normTarget.slice(2) || "/"
+      );
+    }
+    return normTarget;
+  }
+
   if (!path.isAbsolute(targetPath)) {
-    return targetPath.replace(/\\/g, "/").replace(/^\.\//, "");
+    return normalizePosixPath(targetPath).replace(/^\.\//, "");
   }
   if (!rootDir) {
     return path.basename(targetPath);
@@ -122,17 +187,11 @@ export function computeRelativePath(
       ? rootLower
       : rootLower + path.sep;
     if (targetLower.startsWith(prefix)) {
-      return canonTarget
-        .slice(prefix.length)
-        .split(path.sep)
-        .join("/");
+      return normalizePosixPath(canonTarget.slice(prefix.length));
     }
   }
 
-  return path
-    .relative(canonRoot, canonTarget)
-    .split(path.sep)
-    .join("/");
+  return normalizePosixPath(path.relative(canonRoot, canonTarget));
 }
 
 function stripBom(text: string): string {
@@ -153,6 +212,19 @@ function mapJRubyVersion(major: number, minor: number): number | null {
   return null;
 }
 
+function encodeMajorMinorVersion(major: number, minor: number): number | null {
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || major < 0 || minor < 0) {
+    return null;
+  }
+  if (major === 0 && minor === 0) return null;
+  if (minor < 10) {
+    return parseFloat(`${major}.${minor}`);
+  }
+  // Keep double-digit minors strictly monotonic without colliding with single-digit
+  // minors (e.g., 3.10 -> 3.91 > 3.9 > 3.4 and < 4.0)
+  return major + 0.9 + minor / 1000;
+}
+
 /**
  * Extracts a numeric MAJOR.MINOR MRI-compatible Ruby version from a string or number.
  * Examples:
@@ -160,6 +232,8 @@ function mapJRubyVersion(major: number, minor: number): number | null {
  *  - "2.1.5" -> 2.1
  *  - "ruby-2.6.10" -> 2.6
  *  - "ruby 3.2.2p53" -> 3.2
+ *  - "3.10.0" -> 3.91 (monotonic > 3.9 and < 4.0)
+ *  - "4.0.10" -> 4.0
  *  - "~> 3.1.0" -> 3.1
  *  - "jruby-9.4.5.0" -> 3.1 (mapped to MRI target; truffleruby-* / system -> null)
  */
@@ -172,7 +246,10 @@ export function parseRubyVersion(
     const str = raw.toString();
     const match = str.match(/^(\d+)(?:\.(\d+))?/);
     if (!match) return null;
-    return parseFloat(`${match[1]}.${match[2] ?? "0"}`);
+    return encodeMajorMinorVersion(
+      parseInt(match[1]!, 10),
+      parseInt(match[2] ?? "0", 10)
+    );
   }
 
   const trimmed = stripBom(raw).trim();
@@ -201,8 +278,10 @@ export function parseRubyVersion(
 
   const match = trimmed.match(/(\d+)\.(\d+)/);
   if (!match) return null;
-  const parsed = parseFloat(`${match[1]}.${match[2]}`);
-  return Number.isFinite(parsed) ? parsed : null;
+  return encodeMajorMinorVersion(
+    parseInt(match[1]!, 10),
+    parseInt(match[2]!, 10)
+  );
 }
 
 function safeReadFile(filePath: string): string | null {
@@ -250,7 +329,7 @@ function compileRubyRegexpTag(raw: unknown): RubyRegexpWrapper {
   }
 }
 
-function buildRubyTolerantYamlSchema(content: string): yaml.Schema {
+export function buildRubyTolerantYamlSchema(content: string): yaml.Schema {
   const tags = new Set<string>(["!ruby/regexp"]);
   for (const match of content.matchAll(/!(ruby\/[^\s,\]{}#]+)/g)) {
     if (match[1]) {
@@ -310,10 +389,13 @@ function emitWarningOnce(
 function loadSingleRubocopYamlFile(
   yamlPath: string,
   onWarning?: (msg: string) => void,
-  strictConfig = false
+  strictConfig = false,
+  onError?: (msg: string) => void
 ): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
   const content = safeReadFile(yamlPath);
   if (!content) return { parsed: null, fallbackRubyVersion: null };
+
+  const errorSink = onError ?? onWarning;
 
   try {
     const schema = buildRubyTolerantYamlSchema(content);
@@ -331,7 +413,7 @@ function loadSingleRubocopYamlFile(
       emitWarningOnce(
         yamlPath,
         `PrismCop: Failed to parse ${yamlPath} (expected a YAML mapping at root).`,
-        onWarning,
+        errorSink,
         true
       );
     }
@@ -341,7 +423,7 @@ function loadSingleRubocopYamlFile(
     emitWarningOnce(
       yamlPath,
       `PrismCop: Failed to parse ${yamlPath} (${detail}). Falling back to remaining version/config sources.`,
-      onWarning,
+      errorSink,
       strictConfig
     );
     return {
@@ -351,24 +433,51 @@ function loadSingleRubocopYamlFile(
   }
 }
 
-function extractMergeableArrayKeys(
-  rawConfig: Record<string, unknown>
+function extractInheritModeKeys(
+  rawConfig: Record<string, unknown>,
+  mode: "merge" | "override"
 ): Set<string> {
-  const mergeKeys = new Set<string>();
+  const keys = new Set<string>();
   const inheritMode = rawConfig["inherit_mode"];
   if (
     inheritMode &&
     typeof inheritMode === "object" &&
     !Array.isArray(inheritMode)
   ) {
-    const mergeList = (inheritMode as Record<string, unknown>)["merge"];
-    if (Array.isArray(mergeList)) {
-      for (const k of mergeList) {
-        if (typeof k === "string") mergeKeys.add(k);
+    const list = (inheritMode as Record<string, unknown>)[mode];
+    if (Array.isArray(list)) {
+      for (const k of list) {
+        if (typeof k === "string") keys.add(k);
       }
     }
   }
-  return mergeKeys;
+  return keys;
+}
+
+function mergePatternArrays(
+  baseList: readonly unknown[],
+  overlayList: readonly unknown[]
+): unknown[] {
+  const merged: unknown[] = [];
+  const seenStrings = new Set<string>();
+  const seenRegexps = new Set<string>();
+
+  for (const item of [...baseList, ...overlayList]) {
+    if (typeof item === "string") {
+      const normalized = normalizePosixPath(item.trim());
+      if (!normalized || seenStrings.has(normalized)) continue;
+      seenStrings.add(normalized);
+      merged.push(normalized);
+    } else if (isRubyRegexpWrapper(item)) {
+      if (seenRegexps.has(item.__rubyRegexp)) continue;
+      seenRegexps.add(item.__rubyRegexp);
+      merged.push(item);
+    } else {
+      merged.push(item);
+    }
+  }
+
+  return merged;
 }
 
 function relativizePatternFromChildDir(
@@ -418,7 +527,8 @@ function mergeRubocopObjects(
   overlay: Record<string, unknown>
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...base };
-  const overlayMergeKeys = extractMergeableArrayKeys(overlay);
+  const overlayMergeKeys = extractInheritModeKeys(overlay, "merge");
+  const overlayOverrideKeys = extractInheritModeKeys(overlay, "override");
 
   for (const [key, overlayVal] of Object.entries(overlay)) {
     if (key === "inherit_from") continue;
@@ -438,17 +548,35 @@ function mergeRubocopObjects(
         ...overlaySection,
       };
 
-      const sectionMergeKeys = extractMergeableArrayKeys(overlaySection);
+      const sectionMergeKeys = extractInheritModeKeys(overlaySection, "merge");
+      const sectionOverrideKeys = extractInheritModeKeys(
+        overlaySection,
+        "override"
+      );
+
       for (const arrKey of ["Exclude", "Include"]) {
         if (
-          (overlayMergeKeys.has(arrKey) || sectionMergeKeys.has(arrKey)) &&
-          Array.isArray(baseSection[arrKey]) &&
-          Array.isArray(overlaySection[arrKey])
+          !Array.isArray(baseSection[arrKey]) ||
+          !Array.isArray(overlaySection[arrKey])
         ) {
-          combined[arrKey] = [
-            ...(baseSection[arrKey] as unknown[]),
-            ...(overlaySection[arrKey] as unknown[]),
-          ];
+          continue;
+        }
+        const overlayArr = overlaySection[arrKey] as unknown[];
+        const explicitlyOverridden =
+          overlayOverrideKeys.has(arrKey) ||
+          sectionOverrideKeys.has(arrKey) ||
+          overlayArr.length === 0;
+        const shouldMerge =
+          !explicitlyOverridden &&
+          (arrKey === "Exclude" ||
+            overlayMergeKeys.has(arrKey) ||
+            sectionMergeKeys.has(arrKey));
+
+        if (shouldMerge) {
+          combined[arrKey] = mergePatternArrays(
+            baseSection[arrKey] as unknown[],
+            overlayArr
+          );
         }
       }
 
@@ -464,20 +592,26 @@ function mergeRubocopObjects(
 function loadRubocopYamlRecursive(
   yamlPath: string,
   rootConfigDir: string,
-  visited: Set<string>,
+  visited: ReadonlySet<string>,
+  loadedFiles: Set<string>,
   onWarning?: (msg: string) => void,
-  strictConfig = false
+  strictConfig = false,
+  onError?: (msg: string) => void,
+  ignoreInheritBasenames?: ReadonlySet<string>
 ): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
   const visitKey = normalizePathKey(yamlPath);
   if (visited.has(visitKey)) {
     return { parsed: null, fallbackRubyVersion: null };
   }
-  visited.add(visitKey);
+  const activeVisited = new Set(visited);
+  activeVisited.add(visitKey);
+  loadedFiles.add(visitKey);
 
   const { parsed, fallbackRubyVersion } = loadSingleRubocopYamlFile(
     yamlPath,
     onWarning,
-    strictConfig
+    strictConfig,
+    onError
   );
   if (!parsed) {
     return { parsed: null, fallbackRubyVersion };
@@ -503,12 +637,28 @@ function loadRubocopYamlRecursive(
     const trimmed = rel.trim();
     if (!trimmed || /^https?:\/\//i.test(trimmed)) continue;
     const inheritedPath = path.resolve(fileDir, trimmed);
+    if (ignoreInheritBasenames?.has(path.basename(inheritedPath))) {
+      continue;
+    }
+    loadedFiles.add(normalizePathKey(inheritedPath));
+    if (!existsSync(inheritedPath)) {
+      emitWarningOnce(
+        inheritedPath,
+        `PrismCop: Inherited config file not found: ${trimmed} (referenced from ${yamlPath}). Continuing without it.`,
+        onWarning,
+        strictConfig
+      );
+      continue;
+    }
     const childLoaded = loadRubocopYamlRecursive(
       inheritedPath,
       rootConfigDir,
-      visited,
+      activeVisited,
+      loadedFiles,
       onWarning,
-      strictConfig
+      strictConfig,
+      onError,
+      ignoreInheritBasenames
     );
     if (childLoaded.parsed) {
       accumulated = mergeRubocopObjects(accumulated, childLoaded.parsed);
@@ -556,17 +706,29 @@ export function findConfigFile(
 }
 
 /**
- * Walks upward from `startDir` to find the nearest project/config root containing
- * any PrismCop/Ruby version marker (`.prismcop.yml`, `.rubocop.yml`, `.ruby-version`,
- * `.tool-versions`, `Gemfile.lock`, `Gemfile`), stopping at `stopDir`, `.git` root,
- * or filesystem root.
+ * Walks upward from `filePath` (accepting either a file path or directory path)
+ * to find the nearest project/config root containing any PrismCop/Ruby version
+ * marker (`.prismcop.yml`, `.rubocop.yml`, `.ruby-version`, `.tool-versions`,
+ * `Gemfile.lock`, `Gemfile`), stopping at `stopAtDir`, `.git` root, or
+ * filesystem root.
  */
 export function findProjectRoot(
-  startDir: string,
-  stopDir?: string
+  filePath: string,
+  stopAtDir?: string
 ): string {
-  let current = canonicalizePath(startDir);
-  const stopKey = stopDir ? normalizePathKey(stopDir) : null;
+  const canonicalInput = canonicalizePath(filePath);
+  let startDir: string;
+  try {
+    startDir =
+      existsSync(canonicalInput) && statSync(canonicalInput).isDirectory()
+        ? canonicalInput
+        : path.dirname(canonicalInput);
+  } catch {
+    startDir = path.dirname(canonicalInput);
+  }
+
+  let current = startDir;
+  const stopKey = stopAtDir ? normalizePathKey(stopAtDir) : null;
 
   while (true) {
     for (const marker of CONFIG_MARKER_FILES) {
@@ -587,7 +749,7 @@ export function findProjectRoot(
     current = parent;
   }
 
-  return stopDir ? canonicalizePath(stopDir) : canonicalizePath(startDir);
+  return stopAtDir ? canonicalizePath(stopAtDir) : startDir;
 }
 
 function resolveConfigFileInDir(
@@ -610,27 +772,52 @@ function parseRubocopYaml(
   workspaceRoot: string,
   onWarning?: (msg: string) => void,
   explicitConfigPath?: string | null,
-  strictConfig = false
+  strictConfig = false,
+  onError?: (msg: string) => void,
+  ignoreInheritBasenames?: readonly string[],
+  fallbackRoot?: string
 ): {
   parsed: Record<string, unknown> | null;
   fallbackRubyVersion: number | null;
   configDir: string;
+  loadedConfigPaths: Set<string>;
 } {
-  const rootYaml = resolveConfigFileInDir(workspaceRoot, explicitConfigPath);
-  const configDir = canonicalizePath(
-    explicitConfigPath ? path.dirname(rootYaml) : workspaceRoot
-  );
+  let rootYaml: string;
+  let configDir: string;
+  if (explicitConfigPath && explicitConfigPath.trim().length > 0) {
+    rootYaml = resolveConfigFileInDir(workspaceRoot, explicitConfigPath);
+    configDir = canonicalizePath(path.dirname(rootYaml));
+  } else {
+    const discovered = findConfigFile(workspaceRoot, fallbackRoot);
+    if (discovered) {
+      rootYaml = discovered;
+      configDir = canonicalizePath(path.dirname(discovered));
+    } else {
+      rootYaml = resolveConfigFileInDir(workspaceRoot);
+      configDir = canonicalizePath(workspaceRoot);
+    }
+  }
+
+  const ignoreSet =
+    ignoreInheritBasenames && ignoreInheritBasenames.length > 0
+      ? new Set(ignoreInheritBasenames)
+      : undefined;
+  const loadedConfigPaths = new Set<string>();
   const loaded = loadRubocopYamlRecursive(
     rootYaml,
     configDir,
     new Set<string>(),
+    loadedConfigPaths,
     onWarning,
-    strictConfig
+    strictConfig,
+    onError,
+    ignoreSet
   );
   return {
     parsed: loaded.parsed,
     fallbackRubyVersion: loaded.fallbackRubyVersion,
     configDir,
+    loadedConfigPaths,
   };
 }
 
@@ -899,7 +1086,7 @@ function collectPatternStrings(rawList: unknown): {
 
   for (const item of rawList) {
     if (typeof item === "string" && item.trim().length > 0) {
-      globs.push(item.trim());
+      globs.push(normalizePosixPath(item.trim()));
     } else if (isRubyRegexpWrapper(item) && item.compiled) {
       regexps.push(item.compiled);
     }
@@ -921,11 +1108,15 @@ export function loadWorkspaceConfig(
     parsed: rubocop,
     fallbackRubyVersion,
     configDir,
+    loadedConfigPaths,
   } = parseRubocopYaml(
     workspaceRoot,
     options?.onWarning,
     options?.configPath,
-    options?.strictConfig === true
+    options?.strictConfig === true,
+    options?.onError,
+    options?.ignoreInheritBasenames,
+    options?.fallbackRoot
   );
   const targetRubyVersion = resolveTargetRubyVersion(
     workspaceRoot,
@@ -1004,15 +1195,21 @@ export function loadWorkspaceConfig(
     copIncludePatterns,
     copOptions,
     configDir,
+    loadedConfigPaths,
   };
 }
 
 function matchesGlobPattern(relativePath: string, pattern: string): boolean {
-  if (minimatch(relativePath, pattern, { dot: true })) {
+  const normPath = normalizePosixPath(relativePath).replace(/^\.\//, "");
+  const normPattern = normalizePosixPath(pattern);
+  if (minimatch(normPath, normPattern, { dot: true })) {
     return true;
   }
   // Support RuboCop patterns without leading `**/` when matching bare filenames or subpaths
-  if (!pattern.includes("/") && minimatch(path.posix.basename(relativePath), pattern, { dot: true })) {
+  if (
+    !normPattern.includes("/") &&
+    minimatch(path.posix.basename(normPath), normPattern, { dot: true })
+  ) {
     return true;
   }
   return false;
@@ -1078,7 +1275,8 @@ export function isRuleExcludedForFile(
   config: WorkspaceConfig,
   ruleDefaults?: RulePathDefaults
 ): boolean {
-  if (!relativePath || relativePath.startsWith("..")) return false;
+  const normalizedPath = normalizePosixPath(relativePath).replace(/^\.\//, "");
+  if (!normalizedPath || normalizedPath.startsWith("..")) return false;
 
   const department = ruleCode.includes("/")
     ? ruleCode.slice(0, ruleCode.indexOf("/"))
@@ -1087,7 +1285,7 @@ export function isRuleExcludedForFile(
   const deptExcludes = config.copExcludePatterns?.get(department);
   if (
     deptExcludes &&
-    deptExcludes.some((p) => matchesGlobPattern(relativePath, p))
+    deptExcludes.some((p) => matchesGlobPattern(normalizedPath, p))
   ) {
     return true;
   }
@@ -1095,14 +1293,14 @@ export function isRuleExcludedForFile(
   const copExcludes = config.copExcludePatterns?.get(ruleCode);
   if (
     copExcludes &&
-    copExcludes.some((p) => matchesGlobPattern(relativePath, p))
+    copExcludes.some((p) => matchesGlobPattern(normalizedPath, p))
   ) {
     return true;
   }
 
   const copIncludes = config.copIncludePatterns?.get(ruleCode);
   if (copIncludes && copIncludes.length > 0) {
-    if (!copIncludes.some((p) => matchesGlobPattern(relativePath, p))) {
+    if (!copIncludes.some((p) => matchesGlobPattern(normalizedPath, p))) {
       return true;
     }
     return false;
@@ -1111,7 +1309,7 @@ export function isRuleExcludedForFile(
   const defaultExcludes = ruleDefaults?.defaultExclude;
   if (
     defaultExcludes &&
-    defaultExcludes.some((p) => matchesGlobPattern(relativePath, p))
+    defaultExcludes.some((p) => matchesGlobPattern(normalizedPath, p))
   ) {
     return true;
   }
@@ -1120,7 +1318,7 @@ export function isRuleExcludedForFile(
   if (
     defaultIncludes &&
     defaultIncludes.length > 0 &&
-    !defaultIncludes.some((p) => matchesGlobPattern(relativePath, p))
+    !defaultIncludes.some((p) => matchesGlobPattern(normalizedPath, p))
   ) {
     return true;
   }

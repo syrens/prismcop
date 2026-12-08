@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -11,9 +10,10 @@ import {
 } from "vscode-languageserver/node";
 import {
   canonicalizePath,
-  CONFIG_MARKER_FILES,
   DEFAULT_TARGET_RUBY_VERSION,
+  findProjectRoot,
   isFileExcluded,
+  isPathInside,
   loadWorkspaceConfig,
   normalizePathKey,
   parseRubyVersion,
@@ -68,6 +68,7 @@ const MAX_CONFIG_CACHE_ENTRIES = 128;
 
 const WATCHED_CONFIG_BASENAMES = new Set([
   ".prismcop.yml",
+  ".prismcop_todo.yml",
   ".rubocop.yml",
   ".rubocop_todo.yml",
   ".ruby-version",
@@ -89,9 +90,18 @@ export function isVirtualUri(uri: string): boolean {
 export function uriToFilePath(uri: string): string {
   if (uri.startsWith("file://")) {
     try {
-      return fileURLToPath(uri);
+      const converted = fileURLToPath(uri);
+      // On POSIX hosts, fileURLToPath("file:///C:/...") yields "/C:/..."
+      if (process.platform !== "win32" && /^\/[a-zA-Z]:\//.test(converted)) {
+        return converted.slice(1);
+      }
+      return converted;
     } catch {
-      return decodeURIComponent(uri.slice("file://".length));
+      const decoded = decodeURIComponent(uri.slice("file://".length));
+      if (/^\/[a-zA-Z]:\//.test(decoded)) {
+        return decoded.slice(1);
+      }
+      return decoded;
     }
   }
   return uri;
@@ -100,16 +110,9 @@ export function uriToFilePath(uri: string): string {
 export function isWatchedConfigFile(uriOrPath: string): boolean {
   if (isVirtualUri(uriOrPath)) return false;
   const filePath = uriToFilePath(uriOrPath);
-  return WATCHED_CONFIG_BASENAMES.has(path.basename(filePath));
-}
-
-function hasConfigMarker(dir: string): boolean {
-  for (const marker of CONFIG_MARKER_FILES) {
-    if (existsSync(path.join(dir, marker))) {
-      return true;
-    }
-  }
-  return false;
+  const base = path.posix.basename(filePath.replace(/\\/g, "/"));
+  if (WATCHED_CONFIG_BASENAMES.has(base)) return true;
+  return /^\.(?:prismcop|rubocop)[^/\\]*\.ya?ml$/i.test(base);
 }
 
 function toDiagnostics(
@@ -251,13 +254,8 @@ export class WorkspaceManager {
   }
 
   resolveEnclosingWorkspaceRoot(filePath: string): string | undefined {
-    const fileKey = normalizePathKey(filePath);
     for (const root of this.workspaceRoots) {
-      const rootKey = normalizePathKey(root);
-      const prefix = rootKey.endsWith(path.sep)
-        ? rootKey
-        : rootKey + path.sep;
-      if (fileKey === rootKey || fileKey.startsWith(prefix)) {
+      if (isPathInside(filePath, root)) {
         return root;
       }
     }
@@ -265,35 +263,15 @@ export class WorkspaceManager {
   }
 
   /**
-   * Walks upward from `filePath`'s directory to find the nearest directory
-   * containing `.rubocop.yml`, `.ruby-version`, `.tool-versions`, `Gemfile.lock`,
-   * or `Gemfile` (stopping at the enclosing workspace folder if present, or at
-   * the filesystem root for standalone files).
+   * Walks upward from `filePath`'s directory via `findProjectRoot` to find the
+   * nearest directory containing `.prismcop.yml`, `.rubocop.yml`, `.ruby-version`,
+   * `.tool-versions`, `Gemfile.lock`, or `Gemfile` (stopping at the enclosing
+   * workspace folder if present, `.git` root, or the filesystem root).
    */
   resolveWorkspaceRoot(filePath: string): string {
     const canonicalFile = canonicalizePath(filePath);
     const enclosing = this.resolveEnclosingWorkspaceRoot(canonicalFile);
-    const stopKey = enclosing ? normalizePathKey(enclosing) : null;
-
-    let current = path.dirname(canonicalFile);
-    while (true) {
-      if (hasConfigMarker(current)) {
-        return current;
-      }
-      if (stopKey !== null && normalizePathKey(current) === stopKey) {
-        return enclosing!;
-      }
-      if (existsSync(path.join(current, ".git"))) {
-        return enclosing ?? current;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        break;
-      }
-      current = parent;
-    }
-
-    return enclosing ?? path.dirname(canonicalFile);
+    return findProjectRoot(canonicalFile, enclosing);
   }
 
   getConfig(
@@ -368,18 +346,18 @@ export class WorkspaceManager {
       return;
     }
     const filePath = canonicalizePath(uriToFilePath(uriOrPath));
-    const changedDirKey = normalizePathKey(path.dirname(filePath));
+    const changedFileKey = normalizePathKey(filePath);
+    const changedDir = path.dirname(filePath);
+    const changedDirKey = normalizePathKey(changedDir);
     const resolvedRootKey = normalizePathKey(this.resolveWorkspaceRoot(filePath));
 
-    for (const key of [...this.configCache.keys()]) {
+    for (const [key, cachedConfig] of [...this.configCache.entries()]) {
       const cachedDirKey = key.split("::")[0]!;
-      const prefix = changedDirKey.endsWith(path.sep)
-        ? changedDirKey
-        : changedDirKey + path.sep;
       if (
         cachedDirKey === changedDirKey ||
         cachedDirKey === resolvedRootKey ||
-        cachedDirKey.startsWith(prefix)
+        isPathInside(cachedDirKey, changedDir) ||
+        cachedConfig.loadedConfigPaths?.has(changedFileKey)
       ) {
         this.configCache.delete(key);
       }

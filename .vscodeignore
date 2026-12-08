@@ -8,8 +8,6 @@ node_modules/**
 client/**
 server/**
 cli/**
-docs/**
-docs/images/**
 test/**
 esbuild.config.mjs
 tsconfig.json

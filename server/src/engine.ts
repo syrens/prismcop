@@ -1,7 +1,12 @@
 import path from "node:path";
 import type { Node } from "@ruby/prism";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
-import { computeRelativePath, isRuleExcludedForFile } from "./config.js";
+import {
+  computeRelativePath,
+  isRuleExcludedForFile,
+  isWindowsDrivePath,
+  normalizePosixPath,
+} from "./config.js";
 import { parseDirectives } from "./directives.js";
 import {
   parseRuby,
@@ -99,10 +104,11 @@ function resolveDocumentRelativePath(
   workspaceRoot: string | undefined,
   config: WorkspaceConfig
 ): string {
-  if (!path.isAbsolute(filePath)) {
-    return filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const isAbs = path.isAbsolute(filePath) || isWindowsDrivePath(filePath);
+  if (!isAbs) {
+    return normalizePosixPath(filePath).replace(/^\.\//, "");
   }
-  const baseRoot = workspaceRoot ?? config.configDir;
+  const baseRoot = config.configDir ?? workspaceRoot;
   if (baseRoot) {
     return computeRelativePath(baseRoot, filePath);
   }
@@ -110,7 +116,7 @@ function resolveDocumentRelativePath(
   // When an absolute path is passed directly in tests without workspaceRoot,
   // detect standard Rails `app/<subdir>/...` layouts while avoiding treating a
   // root `/app/lib/...` container mount as Rails `app/`.
-  const normalized = filePath.replace(/\\/g, "/");
+  const normalized = normalizePosixPath(filePath);
   const railsAppMatch = normalized.match(
     /(?:^|\/)(app\/(?:models|controllers|views|helpers|mailers|jobs|channels|services|serializers|presenters|decorators|validators|workers|graphql|policies|queries|forms|operations|components|assets|javascript)\/.*)$/
   );

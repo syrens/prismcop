@@ -229,7 +229,10 @@ export class FixerStore {
 
     const { version, mapper, offenses } = entry;
     const includeUnsafe = options.includeUnsafeFixAll === true;
-    const actions: CodeAction[] = [];
+    const safeFixActions: CodeAction[] = [];
+    const unsafeFixActions: CodeAction[] = [];
+    const disableActions: CodeAction[] = [];
+    const fixAllActions: CodeAction[] = [];
     const fixAllCandidates: FixEdit[] = [];
     const seenDisableKeys = new Set<string>();
 
@@ -265,7 +268,7 @@ export class FixerStore {
           ? `PrismCop: Fix ${offense.code}`
           : `PrismCop: Fix ${offense.code} (unsafe)`;
 
-        actions.push({
+        const action: CodeAction = {
           title,
           kind: CodeActionKind.QuickFix,
           isPreferred: isSafe,
@@ -277,7 +280,12 @@ export class FixerStore {
               ]),
             ],
           },
-        });
+        };
+        if (isSafe) {
+          safeFixActions.push(action);
+        } else {
+          unsafeFixActions.push(action);
+        }
       }
 
       // Universal inline disable quick-fix for every suppressible diagnostic (never Lint/Syntax)
@@ -290,7 +298,7 @@ export class FixerStore {
             offenseRange.start.line,
             offense.code
           );
-          actions.push({
+          disableActions.push({
             title: `Disable ${offense.code} for this line`,
             kind: CodeActionKind.QuickFix,
             isPreferred: false,
@@ -318,7 +326,7 @@ export class FixerStore {
           )
         );
 
-        actions.push({
+        fixAllActions.push({
           title: "PrismCop: Fix all auto-fixable offenses",
           kind: CodeActionKind.SourceFixAll,
           edit: {
@@ -333,6 +341,28 @@ export class FixerStore {
       }
     }
 
-    return actions;
+    const compareActionsByDiagnosticPos = (
+      a: CodeAction,
+      b: CodeAction
+    ): number => {
+      const aPos = a.diagnostics?.[0]?.range.start;
+      const bPos = b.diagnostics?.[0]?.range.start;
+      if (aPos && bPos) {
+        const cmp = comparePositions(aPos, bPos);
+        if (cmp !== 0) return cmp;
+      }
+      return a.title.localeCompare(b.title);
+    };
+
+    safeFixActions.sort(compareActionsByDiagnosticPos);
+    unsafeFixActions.sort(compareActionsByDiagnosticPos);
+    disableActions.sort(compareActionsByDiagnosticPos);
+
+    return [
+      ...safeFixActions,
+      ...unsafeFixActions,
+      ...disableActions,
+      ...fixAllActions,
+    ];
   }
 }
