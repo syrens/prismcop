@@ -123,6 +123,73 @@ export class SourceMapper {
     return this.buffer.subarray(start, end).toString("utf8");
   }
 
+  private readLineInfo(line: number): { lineStart: number; lineText: string } {
+    const lineStart = this.lineStartBytes[line] ?? 0;
+    const nextLineStart =
+      line + 1 < this.lineStartBytes.length
+        ? this.lineStartBytes[line + 1]!
+        : this.buffer.length;
+
+    let contentEnd = nextLineStart;
+    if (contentEnd > lineStart && this.buffer[contentEnd - 1] === 0x0a) {
+      contentEnd--;
+    }
+    if (contentEnd > lineStart && this.buffer[contentEnd - 1] === 0x0d) {
+      contentEnd--;
+    }
+
+    const lineText = this.buffer.subarray(lineStart, contentEnd).toString("utf8");
+    return { lineStart, lineText };
+  }
+
+  private alignSurrogateChar(lineText: string, charOffset: number): number {
+    if (charOffset > 0 && charOffset < lineText.length) {
+      const prevCode = lineText.charCodeAt(charOffset - 1);
+      if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+        return charOffset - 1;
+      }
+    }
+    return charOffset;
+  }
+
+  /**
+   * Converts a 0-based LSP Position (line, UTF-16 character) into a UTF-8 byte offset,
+   * clamping out-of-range coordinates. Safe with multi-byte UTF-8, surrogate pairs, and CRLF.
+   */
+  positionToByteOffset(position: Position): number {
+    if (this.lineStartBytes.length === 0) return 0;
+    const clampedLine = Math.max(
+      0,
+      Math.min(position.line, this.lineStartBytes.length - 1)
+    );
+    const { lineStart, lineText } = this.readLineInfo(clampedLine);
+    const clampedChar = this.alignSurrogateChar(
+      lineText,
+      Math.max(0, Math.min(position.character, lineText.length))
+    );
+    return lineStart + Buffer.byteLength(lineText.slice(0, clampedChar), "utf8");
+  }
+
+  /**
+   * Strictly converts a 0-based LSP Position to a UTF-8 byte offset, returning
+   * `null` when the cursor lies outside the file's lines or past a line's end.
+   */
+  positionToByteOffsetStrict(position: Position): number | null {
+    if (
+      position.line < 0 ||
+      position.line >= this.lineStartBytes.length ||
+      position.character < 0
+    ) {
+      return null;
+    }
+    const { lineStart, lineText } = this.readLineInfo(position.line);
+    if (position.character > lineText.length) {
+      return null;
+    }
+    const alignedChar = this.alignSurrogateChar(lineText, position.character);
+    return lineStart + Buffer.byteLength(lineText.slice(0, alignedChar), "utf8");
+  }
+
   /**
    * Returns the byte offset where a 0-based line starts.
    */

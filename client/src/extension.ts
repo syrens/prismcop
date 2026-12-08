@@ -31,6 +31,9 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push(configWatcher);
 
+  const rubyFileWatcher = vscode.workspace.createFileSystemWatcher("**/*.rb");
+  context.subscriptions.push(rubyFileWatcher);
+
   const outputChannel = vscode.window.createOutputChannel("PrismCop");
   context.subscriptions.push(outputChannel);
 
@@ -110,9 +113,12 @@ export function activate(context: vscode.ExtensionContext): void {
       { scheme: "untitled", language: "ruby" },
     ],
     outputChannel,
+    initializationOptions: {
+      storagePath: context.globalStorageUri?.fsPath,
+    },
     synchronize: {
       configurationSection: "prismcop",
-      fileEvents: configWatcher,
+      fileEvents: [configWatcher, rubyFileWatcher],
     },
   };
 
@@ -187,6 +193,58 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
   context.subscriptions.push(restartCommand);
+
+  const rebuildIndexCommand = vscode.commands.registerCommand(
+    "prismcop.rebuildIndex",
+    async () => {
+      if (restarting) {
+        void vscode.window.showWarningMessage(
+          "PrismCop language server is currently restarting."
+        );
+        return;
+      }
+      try {
+        const pendingStart = startPromise;
+        if (pendingStart) {
+          await pendingStart.catch(() => {});
+          if (startPromise === pendingStart) {
+            startPromise = undefined;
+          }
+        }
+        if (restarting) {
+          void vscode.window.showWarningMessage(
+            "PrismCop language server is currently restarting."
+          );
+          return;
+        }
+        if (!client) {
+          void vscode.window.showWarningMessage(
+            "PrismCop language server is not running. Try PrismCop: Restart Server."
+          );
+          return;
+        }
+        outputChannel.appendLine("Rebuilding PrismCop symbol index...");
+        const stats = await client.sendRequest<{
+          projectsIndexed?: number;
+          filesIndexed?: number;
+        }>("prismcop/rebuildIndex");
+        const fileCount = stats?.filesIndexed ?? 0;
+        const projCount = stats?.projectsIndexed ?? 0;
+        void vscode.window.showInformationMessage(
+          `PrismCop: Rebuilt symbol index (${fileCount} file${fileCount === 1 ? "" : "s"} across ${projCount} project${projCount === 1 ? "" : "s"}).`
+        );
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : String(err);
+        outputChannel.appendLine(
+          `Failed to rebuild PrismCop symbol index: ${detail}`
+        );
+        void vscode.window.showErrorMessage(
+          `Failed to rebuild PrismCop symbol index: ${detail}`
+        );
+      }
+    }
+  );
+  context.subscriptions.push(rebuildIndexCommand);
 }
 
 export function deactivate(): Thenable<void> | undefined {

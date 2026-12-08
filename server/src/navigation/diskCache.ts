@@ -1,0 +1,434 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { Range } from "vscode-languageserver/node";
+import {
+  isWindowsDrivePath,
+  normalizePathKey,
+  normalizePosixPath,
+} from "../config.js";
+import {
+  filePathToUri,
+  type IndexedClassMeta,
+  type IndexedSymbol,
+  type IndexedSymbolKind,
+  type SymbolVisibility,
+} from "./types.js";
+
+export const INDEX_CACHE_SCHEMA_VERSION = 1;
+export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.2";
+
+export interface CompactDiskSymbol {
+  name: string;
+  qualifiedName: string;
+  containerName: string;
+  kind: IndexedSymbolKind;
+  visibility: SymbolVisibility;
+  signature: string;
+  range: Range;
+  selectionRange: Range;
+  superclass?: string;
+  mixins?: string[];
+  targetClassName?: string;
+}
+
+export interface CompactDiskClassMeta {
+  qualifiedName: string;
+  name: string;
+  kind: "class" | "module";
+  superclass?: string;
+  includes: string[];
+  extends: string[];
+  prepends: string[];
+}
+
+export interface DiskCacheFileEntry {
+  mtimeMs: number;
+  size: number;
+  symbols: CompactDiskSymbol[];
+  classes: CompactDiskClassMeta[];
+}
+
+export interface ProjectIndexSnapshot {
+  schemaVersion: number;
+  prismcopVersion: string;
+  projectRoot: string;
+  files: Record<string, DiskCacheFileEntry>;
+}
+
+export interface HydratedDiskFileEntry {
+  filePath: string;
+  relativePath: string;
+  mtimeMs: number;
+  size: number;
+  symbols: IndexedSymbol[];
+  classMetas: IndexedClassMeta[];
+}
+
+const VALID_SYMBOL_KINDS = new Set<IndexedSymbolKind>([
+  "class",
+  "module",
+  "method",
+  "singleton_method",
+  "constant",
+  "attr",
+  "scope",
+  "association",
+]);
+
+const VALID_SYMBOL_VISIBILITIES = new Set<SymbolVisibility>([
+  "public",
+  "private",
+  "protected",
+]);
+
+const RETRYABLE_RENAME_ERROR_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const DEFAULT_RENAME_RETRY_DELAYS_MS = [25, 75, 150] as const;
+
+export interface SaveSnapshotOptions {
+  renameFn?: (oldPath: string, newPath: string) => Promise<void>;
+  retryDelaysMs?: readonly number[];
+}
+
+let tempWriteCounter = 0;
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function getErrorCode(err: unknown): string | undefined {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+function delayMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+/**
+ * Returns the snapshot path `<storagePath>/index/<sha256(normalizePathKey(projectRoot))>.json`.
+ */
+export function getIndexSnapshotPath(
+  storagePath: string,
+  projectRoot: string
+): string {
+  const hash = createHash("sha256")
+    .update(normalizePathKey(projectRoot))
+    .digest("hex");
+  return path.join(storagePath, "index", `${hash}.json`);
+}
+
+function isValidPosition(pos: unknown): boolean {
+  if (!pos || typeof pos !== "object") return false;
+  const p = pos as Record<string, unknown>;
+  return (
+    typeof p["line"] === "number" &&
+    Number.isFinite(p["line"]) &&
+    p["line"] >= 0 &&
+    typeof p["character"] === "number" &&
+    Number.isFinite(p["character"]) &&
+    p["character"] >= 0
+  );
+}
+
+function isValidRange(range: unknown): range is Range {
+  if (!range || typeof range !== "object") return false;
+  const r = range as Record<string, unknown>;
+  return isValidPosition(r["start"]) && isValidPosition(r["end"]);
+}
+
+function isSafeRelativePath(rel: string): boolean {
+  if (!rel || rel.startsWith("/") || rel.startsWith("\\")) return false;
+  const normalized = normalizePosixPath(rel);
+  if (normalized.startsWith("/") || isWindowsDrivePath(normalized)) {
+    return false;
+  }
+  const segments = normalized.split("/");
+  return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+}
+
+function joinProjectRelativePath(
+  projectRoot: string,
+  relativePath: string
+): string {
+  const posixRel = normalizePosixPath(relativePath);
+  if (process.platform !== "win32" && isWindowsDrivePath(projectRoot)) {
+    const cleanRoot = normalizePosixPath(projectRoot).replace(/\/+$/, "");
+    return `${cleanRoot}/${posixRel}`;
+  }
+  return path.resolve(projectRoot, ...posixRel.split("/"));
+}
+
+export function compactSymbolsForDisk(
+  symbols: readonly IndexedSymbol[]
+): CompactDiskSymbol[] {
+  return symbols.map((sym) => {
+    const out: CompactDiskSymbol = {
+      name: sym.name,
+      qualifiedName: sym.qualifiedName,
+      containerName: sym.containerName,
+      kind: sym.kind,
+      visibility: sym.visibility,
+      signature: sym.signature,
+      range: sym.range,
+      selectionRange: sym.selectionRange,
+    };
+    if (sym.superclass !== undefined) out.superclass = sym.superclass;
+    if (sym.mixins !== undefined && sym.mixins.length > 0) {
+      out.mixins = sym.mixins;
+    }
+    if (sym.targetClassName !== undefined) {
+      out.targetClassName = sym.targetClassName;
+    }
+    return out;
+  });
+}
+
+export function compactClassMetasForDisk(
+  classMetas: readonly IndexedClassMeta[]
+): CompactDiskClassMeta[] {
+  return classMetas.map((meta) => {
+    const out: CompactDiskClassMeta = {
+      qualifiedName: meta.qualifiedName,
+      name: meta.name,
+      kind: meta.kind,
+      includes: meta.includes,
+      extends: meta.extends,
+      prepends: meta.prepends,
+    };
+    if (meta.superclass !== undefined) out.superclass = meta.superclass;
+    return out;
+  });
+}
+
+/**
+ * Loads and validates a project's persisted symbol index snapshot from disk.
+ * Automatically discards corrupt JSON or mismatched schema/PrismCop versions.
+ */
+export async function loadProjectSnapshot(
+  storagePath: string,
+  projectRoot: string
+): Promise<HydratedDiskFileEntry[] | null> {
+  const snapshotPath = getIndexSnapshotPath(storagePath, projectRoot);
+  let raw: string;
+  try {
+    raw = await readFile(snapshotPath, "utf8");
+  } catch {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    await unlink(snapshotPath).catch(() => {});
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    await unlink(snapshotPath).catch(() => {});
+    return null;
+  }
+
+  const snap = parsed as Partial<ProjectIndexSnapshot>;
+  if (
+    snap.schemaVersion !== INDEX_CACHE_SCHEMA_VERSION ||
+    snap.prismcopVersion !== INDEX_CACHE_PRISMCOP_VERSION ||
+    typeof snap.projectRoot !== "string" ||
+    normalizePathKey(snap.projectRoot) !== normalizePathKey(projectRoot) ||
+    !snap.files ||
+    typeof snap.files !== "object" ||
+    Array.isArray(snap.files)
+  ) {
+    await unlink(snapshotPath).catch(() => {});
+    return null;
+  }
+
+  const discardCorrupt = async (): Promise<null> => {
+    await unlink(snapshotPath).catch(() => {});
+    return null;
+  };
+
+  const hydrated: HydratedDiskFileEntry[] = [];
+  for (const [rawRel, entry] of Object.entries(snap.files)) {
+    if (!isSafeRelativePath(rawRel)) return discardCorrupt();
+    if (!entry || typeof entry !== "object") return discardCorrupt();
+    if (
+      typeof entry.mtimeMs !== "number" ||
+      !Number.isFinite(entry.mtimeMs) ||
+      typeof entry.size !== "number" ||
+      !Number.isFinite(entry.size) ||
+      !Array.isArray(entry.symbols) ||
+      !Array.isArray(entry.classes)
+    ) {
+      return discardCorrupt();
+    }
+
+    const relativePath = normalizePosixPath(rawRel);
+    const filePath = joinProjectRelativePath(projectRoot, relativePath);
+    const uri = filePathToUri(filePath);
+
+    const symbols: IndexedSymbol[] = [];
+    for (const s of entry.symbols) {
+      if (
+        !s ||
+        typeof s !== "object" ||
+        typeof s.name !== "string" ||
+        typeof s.qualifiedName !== "string" ||
+        typeof s.containerName !== "string" ||
+        typeof s.kind !== "string" ||
+        !VALID_SYMBOL_KINDS.has(s.kind as IndexedSymbolKind) ||
+        typeof s.visibility !== "string" ||
+        !VALID_SYMBOL_VISIBILITIES.has(s.visibility as SymbolVisibility) ||
+        typeof s.signature !== "string" ||
+        !isValidRange(s.range) ||
+        !isValidRange(s.selectionRange)
+      ) {
+        return discardCorrupt();
+      }
+      if (s.superclass !== undefined && typeof s.superclass !== "string") {
+        return discardCorrupt();
+      }
+      if (s.mixins !== undefined && !isStringArray(s.mixins)) {
+        return discardCorrupt();
+      }
+      if (
+        s.targetClassName !== undefined &&
+        typeof s.targetClassName !== "string"
+      ) {
+        return discardCorrupt();
+      }
+
+      const fullSym: IndexedSymbol = {
+        name: s.name,
+        qualifiedName: s.qualifiedName,
+        containerName: s.containerName,
+        kind: s.kind as IndexedSymbolKind,
+        visibility: s.visibility as SymbolVisibility,
+        signature: s.signature,
+        filePath,
+        relativePath,
+        uri,
+        range: s.range,
+        selectionRange: s.selectionRange,
+      };
+      if (s.superclass !== undefined) fullSym.superclass = s.superclass;
+      if (s.mixins !== undefined) fullSym.mixins = s.mixins;
+      if (s.targetClassName !== undefined) {
+        fullSym.targetClassName = s.targetClassName;
+      }
+      symbols.push(fullSym);
+    }
+
+    const classMetas: IndexedClassMeta[] = [];
+    for (const m of entry.classes) {
+      if (
+        !m ||
+        typeof m !== "object" ||
+        typeof m.qualifiedName !== "string" ||
+        typeof m.name !== "string" ||
+        (m.kind !== "class" && m.kind !== "module") ||
+        !isStringArray(m.includes) ||
+        !isStringArray(m.extends) ||
+        !isStringArray(m.prepends)
+      ) {
+        return discardCorrupt();
+      }
+      if (m.superclass !== undefined && typeof m.superclass !== "string") {
+        return discardCorrupt();
+      }
+      const fullMeta: IndexedClassMeta = {
+        qualifiedName: m.qualifiedName,
+        name: m.name,
+        kind: m.kind,
+        includes: m.includes,
+        extends: m.extends,
+        prepends: m.prepends,
+        filePath,
+      };
+      if (m.superclass !== undefined) fullMeta.superclass = m.superclass;
+      classMetas.push(fullMeta);
+    }
+
+    hydrated.push({
+      filePath,
+      relativePath,
+      mtimeMs: entry.mtimeMs,
+      size: entry.size,
+      symbols,
+      classMetas,
+    });
+  }
+
+  return hydrated;
+}
+
+/**
+ * Atomically writes a project's compact symbol index snapshot to disk
+ * (`<file>.tmp` -> `fs.rename` with bounded Windows EPERM/EBUSY/EACCES retry),
+ * cleaning up the temp file on failure. Returns `true` on success, `false` on failure.
+ */
+export async function saveProjectSnapshot(
+  storagePath: string,
+  projectRoot: string,
+  files: Record<string, DiskCacheFileEntry>,
+  options: SaveSnapshotOptions = {}
+): Promise<boolean> {
+  const snapshotPath = getIndexSnapshotPath(storagePath, projectRoot);
+  const dir = path.dirname(snapshotPath);
+  const tmpPath = `${snapshotPath}.${process.pid}.${++tempWriteCounter}.tmp`;
+  const renameFn = options.renameFn ?? rename;
+  const retryDelays = options.retryDelaysMs ?? DEFAULT_RENAME_RETRY_DELAYS_MS;
+
+  const payload: ProjectIndexSnapshot = {
+    schemaVersion: INDEX_CACHE_SCHEMA_VERSION,
+    prismcopVersion: INDEX_CACHE_PRISMCOP_VERSION,
+    projectRoot,
+    files,
+  };
+
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(tmpPath, JSON.stringify(payload), "utf8");
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        await renameFn(tmpPath, snapshotPath);
+        return true;
+      } catch (err: unknown) {
+        const code = getErrorCode(err);
+        if (
+          attempt < retryDelays.length &&
+          code !== undefined &&
+          RETRYABLE_RENAME_ERROR_CODES.has(code)
+        ) {
+          await delayMs(retryDelays[attempt]!);
+          continue;
+        }
+        throw err;
+      }
+    }
+    return false;
+  } catch {
+    await unlink(tmpPath).catch(() => {});
+    return false;
+  }
+}
+
+/**
+ * Deletes a project's persisted snapshot file from disk (if it exists).
+ */
+export async function deleteProjectSnapshot(
+  storagePath: string,
+  projectRoot: string
+): Promise<void> {
+  const snapshotPath = getIndexSnapshotPath(storagePath, projectRoot);
+  await unlink(snapshotPath).catch(() => {});
+}

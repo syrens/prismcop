@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -33,7 +33,8 @@
   ],
   "activationEvents": [
     "onLanguage:ruby",
-    "onCommand:prismcop.restartServer"
+    "onCommand:prismcop.restartServer",
+    "onCommand:prismcop.rebuildIndex"
   ],
   "main": "./dist/client/extension.js",
   "bin": {
@@ -44,6 +45,11 @@
       {
         "command": "prismcop.restartServer",
         "title": "Restart Server",
+        "category": "PrismCop"
+      },
+      {
+        "command": "prismcop.rebuildIndex",
+        "title": "Rebuild Symbol Index",
         "category": "PrismCop"
       }
     ],
@@ -118,6 +124,35 @@
           "scope": "resource",
           "description": "Optional explicit path to a .prismcop.yml or .rubocop.yml configuration file.",
           "markdownDescription": "Optional explicit path to a `.prismcop.yml` or `.rubocop.yml` configuration file."
+        },
+        "prismcop.navigation.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Enable zero-dependency Go-to-Definition, Hover links, and Workspace Symbol search. Set to false if using Ruby LSP or Solargraph for navigation.",
+          "markdownDescription": "Enable zero-dependency Go-to-Definition, Hover links, and Workspace Symbol search. Set to `false` if using Ruby LSP or Solargraph alongside PrismCop."
+        },
+        "prismcop.navigation.hover.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Show hover popovers with signatures, doc comments, and clickable file links.",
+          "markdownDescription": "Show hover popovers with signatures, doc comments, and clickable `file://` definition links."
+        },
+        "prismcop.navigation.maxFiles": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 1,
+          "scope": "resource",
+          "description": "Maximum number of Ruby (.rb) files indexed per project root for navigation.",
+          "markdownDescription": "Maximum number of Ruby (`.rb`) files indexed per project root for navigation."
+        },
+        "prismcop.navigation.indexTests": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Include *_spec.rb and *_test.rb files during background navigation indexing (shared spec/support and test/support helpers are always indexed).",
+          "markdownDescription": "Include `*_spec.rb` and `*_test.rb` files during background navigation indexing (shared `spec/support/**`, `test/support/**`, and helper files are always indexed; open test tabs still resolve definitions into `app/` and `lib/`)."
         },
         "prismcop.trace.server": {
           "type": "string",

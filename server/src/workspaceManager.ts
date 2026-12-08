@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -5,11 +7,17 @@ import {
   type CodeActionKind,
   type Diagnostic,
   type DocumentSymbol,
+  FileChangeType,
+  type Hover,
+  type LocationLink,
+  type Position,
   type Range,
   TextEdit,
+  type WorkspaceSymbol,
 } from "vscode-languageserver/node";
 import {
   canonicalizePath,
+  CONFIG_MARKER_FILES,
   DEFAULT_TARGET_RUBY_VERSION,
   findProjectRoot,
   isFileExcluded,
@@ -24,6 +32,22 @@ import {
   FixerStore,
   selectNonOverlappingFixes,
 } from "./fixer.js";
+import { extractLeadingDocComment } from "./navigation/extractor.js";
+import {
+  buildDefinitionLinks,
+  buildHover,
+  searchWorkspaceSymbols,
+} from "./navigation/providers.js";
+import { resolveSymbolAtPosition } from "./navigation/resolver.js";
+import {
+  type SymbolIndexSchedulerOptions,
+  WorkspaceSymbolIndexManager,
+} from "./navigation/symbolIndex.js";
+import {
+  DEFAULT_NAVIGATION_INDEX_TESTS,
+  DEFAULT_NAVIGATION_MAX_FILES,
+  type IndexedSymbol,
+} from "./navigation/types.js";
 import {
   parseRuby,
   type ParsedRubyDocument,
@@ -42,6 +66,10 @@ export interface PrismCopSettings {
   targetRailsVersion?: string | number | null;
   fixAllIncludeUnsafe: boolean;
   configPath: string | null;
+  navigationEnabled: boolean;
+  navigationHoverEnabled: boolean;
+  navigationMaxFiles: number;
+  navigationIndexTests: boolean;
 }
 
 const MAX_FORMAT_PASSES = 10;
@@ -49,6 +77,7 @@ const MAX_FORMAT_PASSES = 10;
 export interface WorkspaceManagerOptions {
   onWarning?: (message: string) => void;
   onRuleError?: (ruleCode: string, error: unknown) => void;
+  symbolIndexOptions?: SymbolIndexSchedulerOptions;
 }
 
 export interface LiveDocumentSnapshot {
@@ -139,6 +168,7 @@ function toDiagnostics(
 export class WorkspaceManager {
   private readonly engine: LintEngine;
   private readonly fixerStore = new FixerStore();
+  private readonly symbolIndex: WorkspaceSymbolIndexManager;
   private readonly parsedDocs = new Map<
     string,
     { version: number; parsed: ParsedRubyDocument }
@@ -156,6 +186,10 @@ export class WorkspaceManager {
     targetRailsVersion: null,
     fixAllIncludeUnsafe: false,
     configPath: null,
+    navigationEnabled: true,
+    navigationHoverEnabled: true,
+    navigationMaxFiles: DEFAULT_NAVIGATION_MAX_FILES,
+    navigationIndexTests: DEFAULT_NAVIGATION_INDEX_TESTS,
   };
 
   constructor(
@@ -163,9 +197,20 @@ export class WorkspaceManager {
     options?: WorkspaceManagerOptions
   ) {
     this.onWarning = options?.onWarning;
+    this.symbolIndex = new WorkspaceSymbolIndexManager(
+      options?.symbolIndexOptions
+    );
     this.engine = new LintEngine(rules, {
       onRuleError: options?.onRuleError,
     });
+  }
+
+  setStoragePath(storagePath?: string): void {
+    this.symbolIndex.setStoragePath(storagePath);
+  }
+
+  notifyUserActivity(): void {
+    this.symbolIndex.notifyUserActivity();
   }
 
   setWorkspaceFolders(urisOrPaths: readonly string[]): void {
@@ -202,6 +247,14 @@ export class WorkspaceManager {
         partial.configPath !== undefined
           ? partial.configPath
           : this.settings.configPath,
+      navigationEnabled:
+        partial.navigationEnabled ?? this.settings.navigationEnabled,
+      navigationHoverEnabled:
+        partial.navigationHoverEnabled ?? this.settings.navigationHoverEnabled,
+      navigationMaxFiles:
+        partial.navigationMaxFiles ?? this.settings.navigationMaxFiles,
+      navigationIndexTests:
+        partial.navigationIndexTests ?? this.settings.navigationIndexTests,
     };
     this.configCache.clear();
   }
@@ -230,6 +283,12 @@ export class WorkspaceManager {
         partial.fixAllIncludeUnsafe ?? base.fixAllIncludeUnsafe,
       configPath:
         partial.configPath !== undefined ? partial.configPath : base.configPath,
+      navigationEnabled: partial.navigationEnabled ?? base.navigationEnabled,
+      navigationHoverEnabled:
+        partial.navigationHoverEnabled ?? base.navigationHoverEnabled,
+      navigationMaxFiles: partial.navigationMaxFiles ?? base.navigationMaxFiles,
+      navigationIndexTests:
+        partial.navigationIndexTests ?? base.navigationIndexTests,
     });
     this.configCache.clear();
   }
@@ -533,6 +592,549 @@ export class WorkspaceManager {
   clearDocument(uri: string): void {
     this.fixerStore.delete(uri);
     this.parsedDocs.delete(uri);
+    if (!isVirtualUri(uri)) {
+      const filePath = canonicalizePath(uriToFilePath(uri));
+      this.symbolIndex.markFileClosed(filePath);
+      if (filePath.toLowerCase().endsWith(".rb")) {
+        const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
+        const projectRoot = this.resolveWorkspaceRoot(filePath);
+        // C1: Never spin up a 1-file index or clobber snapshots for an unloaded/evicted project
+        if (!this.symbolIndex.hasProjectInMemory(projectRoot)) {
+          return;
+        }
+        if (!existsSync(filePath)) {
+          this.symbolIndex.removeFile(projectRoot, filePath);
+        } else {
+          const effectiveSettings = this.getSettings(uri);
+          if (effectiveSettings.navigationEnabled) {
+            const config = this.getConfig(
+              projectRoot,
+              enclosing,
+              effectiveSettings.targetRubyVersion,
+              effectiveSettings.configPath,
+              effectiveSettings.lintMode,
+              effectiveSettings.targetRailsVersion
+            );
+            void this.symbolIndex.indexFileFromDisk(
+              projectRoot,
+              filePath,
+              config,
+              {
+                skipIfOpen: true,
+                skipIfUnchanged: false,
+                indexTests: effectiveSettings.navigationIndexTests,
+              }
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Prunes any already-indexed files that now match `AllCops.Exclude` or
+   * `prismcop.navigation.indexTests = false` after a config change.
+   */
+  pruneExcludedIndexedFiles(): void {
+    for (const idx of this.symbolIndex.getAllProjectIndexes()) {
+      const eff = this.getSettings(idx.projectRoot);
+      const config = this.getConfig(
+        idx.projectRoot,
+        this.resolveEnclosingWorkspaceRoot(idx.projectRoot),
+        eff.targetRubyVersion,
+        eff.configPath,
+        eff.lintMode,
+        eff.targetRailsVersion
+      );
+      this.symbolIndex.pruneExcludedFiles(
+        idx.projectRoot,
+        config,
+        eff.navigationIndexTests
+      );
+    }
+  }
+
+  getSymbolIndexManager(): WorkspaceSymbolIndexManager {
+    return this.symbolIndex;
+  }
+
+  private async getOrParseDocument(
+    uri: string,
+    liveDoc: LiveDocumentSnapshot,
+    filePath: string,
+    targetRubyVersion: number
+  ): Promise<ParsedRubyDocument> {
+    const cached = this.parsedDocs.get(uri);
+    if (cached && cached.version === liveDoc.version) {
+      return cached.parsed;
+    }
+    const parsed = await parseRuby(liveDoc.text, {
+      targetRubyVersion,
+      filepath: filePath,
+    });
+    this.parsedDocs.set(uri, { version: liveDoc.version, parsed });
+    return parsed;
+  }
+
+  /**
+   * Lazily triggers non-blocking background indexing/reconciliation for
+   * marker-backed workspace folders and any known single-window subprojects.
+   */
+  triggerBackgroundIndexForWorkspaceFolders(): void {
+    const candidateRoots = new Map<string, string>();
+    for (const root of this.workspaceRoots) {
+      const hasMarker = CONFIG_MARKER_FILES.some((m) =>
+        existsSync(path.join(root, m))
+      );
+      if (!hasMarker) continue;
+      candidateRoots.set(normalizePathKey(root), root);
+    }
+    for (const knownRoot of this.symbolIndex.getKnownProjectRoots()) {
+      candidateRoots.set(normalizePathKey(knownRoot), knownRoot);
+    }
+
+    for (const root of candidateRoots.values()) {
+      const effectiveSettings = this.getSettings(root);
+      if (!effectiveSettings.navigationEnabled) continue;
+      const config = this.getConfig(
+        root,
+        this.resolveEnclosingWorkspaceRoot(root) ?? root,
+        effectiveSettings.targetRubyVersion,
+        effectiveSettings.configPath,
+        effectiveSettings.lintMode,
+        effectiveSettings.targetRailsVersion
+      );
+      void this.symbolIndex.ensureProjectIndexed(root, config, {
+        maxFiles: effectiveSettings.navigationMaxFiles,
+        indexTests: effectiveSettings.navigationIndexTests,
+        foreground: false,
+      });
+    }
+  }
+
+  /**
+   * Ensures the enclosing `projectRoot` for `uri` is indexed and refreshes
+   * live RAM symbols for the open document (never persisting unsaved edits to disk).
+   */
+  async indexOpenDocument(
+    uri: string,
+    liveDoc: LiveDocumentSnapshot
+  ): Promise<void> {
+    if (isVirtualUri(uri)) return;
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
+      this.prepareDocumentContext(uri);
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot || excluded) {
+      return;
+    }
+    this.symbolIndex.markFileOpen(filePath);
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    // M3: Abort if document closed while awaiting WASM parse
+    if (!this.symbolIndex.isFileOpen(filePath)) {
+      return;
+    }
+    this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    void this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+      maxFiles: effectiveSettings.navigationMaxFiles,
+      indexTests: effectiveSettings.navigationIndexTests,
+      foreground: false,
+    });
+  }
+
+  /**
+   * Persists symbols for a saved Ruby document (`onDidSave`) into both RAM and
+   * the project's disk-backed cache snapshot.
+   */
+  async indexSavedDocument(
+    uri: string,
+    liveDoc: LiveDocumentSnapshot
+  ): Promise<void> {
+    if (isVirtualUri(uri)) return;
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
+      this.prepareDocumentContext(uri);
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot || excluded) {
+      return;
+    }
+    this.symbolIndex.markFileOpen(filePath);
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    await this.symbolIndex.indexSavedDocument(
+      workspaceRoot,
+      filePath,
+      parsed,
+      config,
+      effectiveSettings.navigationIndexTests
+    );
+  }
+
+  /**
+   * Buffers external `.rb` file create/change/delete events over a 300ms quiet
+   * window and drains them through the time-budgeted CPU slice scheduler.
+   */
+  queueWatchedRubyFileChange(
+    uri: string,
+    changeType: FileChangeType,
+    isOpenDocument = false
+  ): void {
+    if (isVirtualUri(uri)) return;
+    const rawPath = uriToFilePath(uri);
+    if (!rawPath.toLowerCase().endsWith(".rb")) return;
+
+    const filePath = canonicalizePath(rawPath);
+    const effectiveSettings = this.getSettings(uri);
+    if (!effectiveSettings.navigationEnabled) return;
+
+    if (
+      changeType !== FileChangeType.Deleted &&
+      (isOpenDocument || this.symbolIndex.isFileOpen(filePath))
+    ) {
+      return;
+    }
+    if (changeType === FileChangeType.Deleted && isOpenDocument) {
+      return;
+    }
+
+    const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
+    const projectRoot = this.resolveWorkspaceRoot(filePath);
+    const config = this.getConfig(
+      projectRoot,
+      enclosing,
+      effectiveSettings.targetRubyVersion,
+      effectiveSettings.configPath,
+      effectiveSettings.lintMode,
+      effectiveSettings.targetRailsVersion
+    );
+    this.symbolIndex.enqueueWatchedFileChange(
+      projectRoot,
+      filePath,
+      changeType,
+      config,
+      effectiveSettings.navigationIndexTests
+    );
+  }
+
+  /**
+   * Immediately handles a single external `.rb` file create/change/delete event.
+   */
+  async handleWatchedRubyFileChange(
+    uri: string,
+    changeType: FileChangeType,
+    isOpenDocument = false
+  ): Promise<void> {
+    if (isVirtualUri(uri)) return;
+    const rawPath = uriToFilePath(uri);
+    if (!rawPath.toLowerCase().endsWith(".rb")) return;
+
+    const filePath = canonicalizePath(rawPath);
+    const effectiveSettings = this.getSettings(uri);
+    if (!effectiveSettings.navigationEnabled) return;
+
+    const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
+    const projectRoot = this.resolveWorkspaceRoot(filePath);
+
+    if (changeType === FileChangeType.Deleted) {
+      if (!isOpenDocument) {
+        this.symbolIndex.removeFile(projectRoot, filePath);
+      }
+      return;
+    }
+
+    // Keep open editor buffers authoritative over external disk watcher events
+    if (isOpenDocument || this.symbolIndex.isFileOpen(filePath)) {
+      return;
+    }
+
+    const config = this.getConfig(
+      projectRoot,
+      enclosing,
+      effectiveSettings.targetRubyVersion,
+      effectiveSettings.configPath,
+      effectiveSettings.lintMode,
+      effectiveSettings.targetRailsVersion
+    );
+    await this.symbolIndex.indexFileFromDisk(projectRoot, filePath, config, {
+      skipIfOpen: true,
+      skipIfUnchanged: false,
+      indexTests: effectiveSettings.navigationIndexTests,
+    });
+  }
+
+  private async loadHoverDocComment(
+    target: IndexedSymbol,
+    activeFilePath: string,
+    activeLiveText: string,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
+  ): Promise<string | undefined> {
+    const targetKey = normalizePathKey(target.filePath);
+
+    // 1. Active hovered file
+    if (targetKey === normalizePathKey(activeFilePath)) {
+      return extractLeadingDocComment(activeLiveText, target.range.start.line);
+    }
+
+    // 2. Any other open LSP TextDocument buffer (URI + normalized path fallback for Windows %3A)
+    const openBufText = getOpenDocumentText?.(target.uri, target.filePath);
+    if (typeof openBufText === "string") {
+      return extractLeadingDocComment(openBufText, target.range.start.line);
+    }
+
+    // 3. Cached open parsed document buffer (e.g., direct WorkspaceManager tests)
+    for (const [docUri, entry] of this.parsedDocs.entries()) {
+      if (
+        !isVirtualUri(docUri) &&
+        normalizePathKey(uriToFilePath(docUri)) === targetKey
+      ) {
+        return extractLeadingDocComment(
+          entry.parsed.source,
+          target.range.start.line
+        );
+      }
+    }
+
+    // 4. Lazy single-file disk read on hover
+    try {
+      const diskText = await readFile(target.filePath, "utf8");
+      return extractLeadingDocComment(diskText, target.range.start.line);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Resolves LSP `textDocument/definition` (`LocationLink[]`) scoped strictly to
+   * the document's `projectRoot`.
+   */
+  async getDefinition(
+    uri: string,
+    position: Position,
+    liveDoc?: LiveDocumentSnapshot
+  ): Promise<LocationLink[] | null> {
+    if (isVirtualUri(uri) || !liveDoc) return null;
+    this.symbolIndex.notifyUserActivity();
+    const { effectiveSettings, filePath, workspaceRoot, config } =
+      this.prepareDocumentContext(uri);
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+      return null;
+    }
+
+    await this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+      maxFiles: effectiveSettings.navigationMaxFiles,
+      indexTests: effectiveSettings.navigationIndexTests,
+      foreground: true,
+    });
+
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+
+    const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
+    const resolved = resolveSymbolAtPosition(
+      parsed,
+      filePath,
+      workspaceRoot,
+      position,
+      projectIndex
+    );
+    if (!resolved) return null;
+    return buildDefinitionLinks(resolved.originRange, resolved.matches);
+  }
+
+  /**
+   * Resolves LSP `textDocument/hover` Markdown popover with lazily loaded doc
+   * comments and clickable `file://` definition link(s), scoped strictly to
+   * the document's `projectRoot`.
+   */
+  async getHover(
+    uri: string,
+    position: Position,
+    liveDoc?: LiveDocumentSnapshot,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
+  ): Promise<Hover | null> {
+    if (isVirtualUri(uri) || !liveDoc) return null;
+    this.symbolIndex.notifyUserActivity();
+    const { effectiveSettings, filePath, workspaceRoot, config } =
+      this.prepareDocumentContext(uri);
+    if (
+      !effectiveSettings.navigationEnabled ||
+      !effectiveSettings.navigationHoverEnabled ||
+      !workspaceRoot
+    ) {
+      return null;
+    }
+
+    await this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+      maxFiles: effectiveSettings.navigationMaxFiles,
+      indexTests: effectiveSettings.navigationIndexTests,
+      foreground: true,
+    });
+
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+
+    const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
+    const resolved = resolveSymbolAtPosition(
+      parsed,
+      filePath,
+      workspaceRoot,
+      position,
+      projectIndex
+    );
+    if (!resolved || resolved.matches.length === 0) return null;
+
+    const topDoc = await this.loadHoverDocComment(
+      resolved.matches[0]!,
+      filePath,
+      liveDoc.text,
+      getOpenDocumentText
+    );
+    return buildHover(resolved.originRange, resolved.matches, topDoc);
+  }
+
+  /**
+   * Resolves LSP `workspace/symbol` across active and known (including
+   * previously evicted) project symbol indexes, pinning queried projects
+   * against mid-query LRU eviction and respecting per-folder `navigationEnabled`.
+   */
+  async getWorkspaceSymbols(query: string): Promise<WorkspaceSymbol[]> {
+    this.symbolIndex.notifyUserActivity();
+
+    // Collect all marker-backed workspace folders + known session project roots
+    const targetRoots = new Map<string, string>();
+    for (const root of this.workspaceRoots) {
+      const hasMarker = CONFIG_MARKER_FILES.some((m) =>
+        existsSync(path.join(root, m))
+      );
+      if (!hasMarker) continue;
+      const eff = this.getSettings(root);
+      if (!eff.navigationEnabled) continue;
+      targetRoots.set(normalizePathKey(root), root);
+    }
+    for (const knownRoot of this.symbolIndex.getKnownProjectRoots()) {
+      const eff = this.getSettings(knownRoot);
+      if (!eff.navigationEnabled) continue;
+      targetRoots.set(normalizePathKey(knownRoot), knownRoot);
+    }
+
+    const pinnedRoots: string[] = [];
+    for (const root of targetRoots.values()) {
+      this.symbolIndex.pinProject(root);
+      pinnedRoots.push(root);
+    }
+
+    try {
+      const pending: Promise<void>[] = [];
+      for (const root of pinnedRoots) {
+        const eff = this.getSettings(root);
+        const config = this.getConfig(
+          root,
+          this.resolveEnclosingWorkspaceRoot(root) ?? root,
+          eff.targetRubyVersion,
+          eff.configPath,
+          eff.lintMode,
+          eff.targetRailsVersion
+        );
+        pending.push(
+          this.symbolIndex.ensureProjectIndexed(root, config, {
+            maxFiles: eff.navigationMaxFiles,
+            indexTests: eff.navigationIndexTests,
+            foreground: true,
+          })
+        );
+      }
+      if (pending.length > 0) {
+        await Promise.all(pending);
+      }
+
+      const enabledIndexes = this.symbolIndex
+        .getAllProjectIndexes()
+        .filter((idx) => this.getSettings(idx.projectRoot).navigationEnabled);
+      if (enabledIndexes.length === 0) {
+        return [];
+      }
+      return searchWorkspaceSymbols(query, enabledIndexes);
+    } finally {
+      for (const root of pinnedRoots) {
+        this.symbolIndex.unpinProject(root);
+      }
+      void this.symbolIndex.evictIdleProjects().catch(() => {});
+    }
+  }
+
+  /**
+   * Deletes persisted disk caches and rebuilds all active project symbol indexes
+   * (and re-indexes open docs in RAM).
+   */
+  async rebuildSymbolIndex(
+    openDocs: readonly { uri: string; version: number; text: string }[] = []
+  ): Promise<{ projectsIndexed: number; filesIndexed: number }> {
+    const extraRoots: string[] = [];
+    for (const root of this.workspaceRoots) {
+      if (CONFIG_MARKER_FILES.some((m) => existsSync(path.join(root, m)))) {
+        extraRoots.push(root);
+      }
+    }
+    for (const doc of openDocs) {
+      if (isVirtualUri(doc.uri)) continue;
+      const filePath = canonicalizePath(uriToFilePath(doc.uri));
+      extraRoots.push(this.resolveWorkspaceRoot(filePath));
+    }
+
+    await this.symbolIndex.rebuildAll(
+      extraRoots,
+      (root) => {
+        const eff = this.getSettings(root);
+        return this.getConfig(
+          root,
+          this.resolveEnclosingWorkspaceRoot(root),
+          eff.targetRubyVersion,
+          eff.configPath,
+          eff.lintMode,
+          eff.targetRailsVersion
+        );
+      },
+      (root) => {
+        const eff = this.getSettings(root);
+        return {
+          maxFiles: eff.navigationMaxFiles,
+          indexTests: eff.navigationIndexTests,
+          foreground: true,
+        };
+      }
+    );
+
+    for (const doc of openDocs) {
+      await this.indexOpenDocument(doc.uri, {
+        version: doc.version,
+        text: doc.text,
+      });
+    }
+
+    const indexes = this.symbolIndex.getAllProjectIndexes();
+    const filesIndexed = indexes.reduce((sum, idx) => sum + idx.fileCount, 0);
+    return { projectsIndexed: indexes.length, filesIndexed };
+  }
+
+  dispose(): void {
+    this.symbolIndex.dispose();
+    this.fixerStore.clear();
+    this.parsedDocs.clear();
   }
 
   /**
