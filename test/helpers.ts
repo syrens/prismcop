@@ -7,6 +7,7 @@ import type { FixEdit, LintRule, WorkspaceConfig } from "../server/src/types.js"
 
 export interface LintSnippetOptions {
   rubyVersion?: number;
+  railsVersion?: number;
   filePath?: string;
   workspaceRoot?: string;
   rules?: readonly LintRule[];
@@ -27,6 +28,8 @@ export async function lintSnippet(
       options.rubyVersion ??
       options.config?.targetRubyVersion ??
       DEFAULT_TARGET_RUBY_VERSION,
+    targetRailsVersion:
+      options.railsVersion ?? options.config?.targetRailsVersion,
     excludePatterns: options.config?.excludePatterns ?? [],
     excludeRegexps: options.config?.excludeRegexps,
     disabledRules: options.config?.disabledRules ?? new Set<string>(),

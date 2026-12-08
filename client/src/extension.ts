@@ -27,7 +27,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const configWatcher = vscode.workspace.createFileSystemWatcher(
-    "**/{.prismcop.yml,.rubocop.yml,.rubocop_todo.yml,.ruby-version,.tool-versions,Gemfile,Gemfile.lock}"
+    "**/{.prismcop*.yml,.prismcop*.yaml,.rubocop*.yml,.rubocop*.yaml,.ruby-version,.tool-versions,Gemfile,Gemfile.lock}"
   );
   context.subscriptions.push(configWatcher);
 
@@ -116,25 +116,82 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   };
 
-  client = new LanguageClient(
-    "prismcop",
-    "PrismCop Ruby Linter",
-    serverOptions,
-    clientOptions
-  );
-
-  client.start().catch((err: unknown) => {
-    const detail = err instanceof Error ? err.message : String(err);
-    outputChannel.appendLine(`Failed to start PrismCop server: ${detail}`);
-    void vscode.window.showErrorMessage(
-      `PrismCop language server failed to start: ${detail}`
+  const createClient = (): LanguageClient =>
+    new LanguageClient(
+      "prismcop",
+      "PrismCop Ruby Linter",
+      serverOptions,
+      clientOptions
     );
-  });
+
+  const initialClient = createClient();
+  client = initialClient;
+
+  let startPromise: Promise<void> | undefined = initialClient
+    .start()
+    .catch((err: unknown) => {
+      if (client === initialClient) {
+        client = undefined;
+      }
+      void initialClient.dispose().catch(() => {});
+      const detail = err instanceof Error ? err.message : String(err);
+      outputChannel.appendLine(`Failed to start PrismCop server: ${detail}`);
+      void vscode.window.showErrorMessage(
+        `PrismCop language server failed to start: ${detail}`
+      );
+    });
+
+  let restarting = false;
+  const restartCommand = vscode.commands.registerCommand(
+    "prismcop.restartServer",
+    async () => {
+      if (restarting) return;
+      restarting = true;
+      let nextClient: LanguageClient | undefined;
+      try {
+        outputChannel.appendLine("Restarting PrismCop language server...");
+        if (startPromise) {
+          await startPromise.catch(() => {});
+          startPromise = undefined;
+        }
+        const prev = client;
+        client = undefined;
+        if (prev) {
+          try {
+            await prev.dispose();
+          } catch {
+            // Ignore stop/dispose errors when recovering from an unhealthy client
+          }
+        }
+        nextClient = createClient();
+        await nextClient.start();
+        client = nextClient;
+        updateStatusBar();
+        void vscode.window.showInformationMessage(
+          "PrismCop language server restarted."
+        );
+      } catch (err: unknown) {
+        if (nextClient) {
+          await nextClient.dispose().catch(() => {});
+        }
+        const detail = err instanceof Error ? err.message : String(err);
+        outputChannel.appendLine(
+          `Failed to restart PrismCop server: ${detail}`
+        );
+        void vscode.window.showErrorMessage(
+          `Failed to restart PrismCop language server: ${detail}`
+        );
+      } finally {
+        restarting = false;
+      }
+    }
+  );
+  context.subscriptions.push(restartCommand);
 }
 
 export function deactivate(): Thenable<void> | undefined {
   if (!client) return undefined;
-  const stopping = client.stop();
+  const prev = client;
   client = undefined;
-  return stopping;
+  return prev.dispose();
 }

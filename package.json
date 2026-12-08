@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -32,13 +32,21 @@
     "Programming Languages"
   ],
   "activationEvents": [
-    "onLanguage:ruby"
+    "onLanguage:ruby",
+    "onCommand:prismcop.restartServer"
   ],
   "main": "./dist/client/extension.js",
   "bin": {
     "prismcop": "./dist/cli.js"
   },
   "contributes": {
+    "commands": [
+      {
+        "command": "prismcop.restartServer",
+        "title": "Restart Server",
+        "category": "PrismCop"
+      }
+    ],
     "configuration": {
       "title": "PrismCop",
       "properties": {
@@ -79,8 +87,8 @@
           "pattern": "^\\s*(?:ruby[- ])?\\d+\\.\\d+(?:\\.\\d+)?\\s*$",
           "default": null,
           "scope": "resource",
-          "description": "Explicit target Ruby version (e.g., 2.6, 3.2, 3.4). Leave null to auto-detect from .rubocop.yml, .ruby-version, .tool-versions, Gemfile.lock, or Gemfile.",
-          "markdownDescription": "Explicit target Ruby version (e.g., `2.6`, `3.2`, `3.4`). Leave `null` to auto-detect from `.rubocop.yml`, `.ruby-version`, `.tool-versions`, `Gemfile.lock`, or `Gemfile`."
+          "description": "Explicit target Ruby version (e.g., 2.6, 3.2, 4.0). Leave null to auto-detect from .prismcop.yml, .rubocop.yml, .ruby-version, .tool-versions, Gemfile.lock, or Gemfile.",
+          "markdownDescription": "Explicit target Ruby version (e.g., `2.6`, `3.2`, `4.0`). Leave `null` to auto-detect from `.prismcop.yml`, `.rubocop.yml`, `.ruby-version`, `.tool-versions`, `Gemfile.lock`, or `Gemfile`."
         },
         "prismcop.targetRailsVersion": {
           "type": [
@@ -131,7 +139,8 @@
     "watch": "node esbuild.config.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "package:vsix": "npx --yes @vscode/vsce package --no-dependencies"
   },
   "dependencies": {
     "@ruby/prism": "~2.1.0",
