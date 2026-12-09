@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -129,8 +129,8 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Enable zero-dependency Go-to-Definition, Hover links, and Workspace Symbol search. Set to false if using Ruby LSP or Solargraph for navigation.",
-          "markdownDescription": "Enable zero-dependency Go-to-Definition, Hover links, and Workspace Symbol search. Set to `false` if using Ruby LSP or Solargraph alongside PrismCop."
+          "description": "Enable zero-dependency Go-to-Definition, Hover links, Find All References, Safe Rename, and Workspace Symbol search. Set to false if using Ruby LSP or Solargraph for navigation.",
+          "markdownDescription": "Enable zero-dependency Go-to-Definition, Hover links, Find All References, Safe Rename, and Workspace Symbol search. Set to `false` if using Ruby LSP or Solargraph alongside PrismCop."
         },
         "prismcop.navigation.hover.enabled": {
           "type": "boolean",

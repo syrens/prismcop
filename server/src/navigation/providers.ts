@@ -153,6 +153,39 @@ export function buildHover(
   const top = matches[0]!;
   const sections: string[] = [];
 
+  if (top.schemaColumnMeta) {
+    sections.push(formatRubyCodeFence(top.signature));
+    sections.push(`_Database Column_ on \`${top.schemaColumnMeta.tableName}\``);
+    sections.push(`Defined in ${formatDefinitionLink(top)}`);
+    return {
+      range: originRange,
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: sections.join("\n\n"),
+      },
+    };
+  }
+
+  if (top.isViewTarget) {
+    const isPartial = top.name.startsWith("_");
+    const kindLabel = isPartial ? "Rails Partial" : "Rails View";
+    sections.push(`_${kindLabel}_`);
+    if (matches.length === 1) {
+      sections.push(`Template: ${formatDefinitionLink(top)}`);
+    } else {
+      const shown = matches.slice(0, MAX_HOVER_DEFINITIONS);
+      const linkLines = shown.map((sym) => `- ${formatDefinitionLink(sym)}`);
+      sections.push(`**Templates:**\n${linkLines.join("\n")}`);
+    }
+    return {
+      range: originRange,
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: sections.join("\n\n"),
+      },
+    };
+  }
+
   sections.push(formatRubyCodeFence(top.signature));
 
   const label = kindDisplayLabel(top.kind);

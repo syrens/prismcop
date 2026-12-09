@@ -382,6 +382,10 @@ export function registerServerHandlers(
         documentSymbolProvider: true,
         definitionProvider: true,
         hoverProvider: true,
+        referencesProvider: true,
+        renameProvider: {
+          prepareProvider: true,
+        },
         workspaceSymbolProvider: true,
         codeActionProvider: {
           codeActionKinds: [
@@ -654,6 +658,91 @@ export function registerServerHandlers(
       } catch (err) {
         connection.console.error(
           `PrismCop failed to resolve hover for ${uri}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return null;
+      }
+    });
+  }
+
+  if (typeof connection.onReferences === "function") {
+    connection.onReferences(async (params) => {
+      const uri = params.textDocument.uri;
+      const doc = documents.get(uri);
+      if (!doc) return [];
+      workspaceManager.notifyUserActivity();
+      try {
+        await flushPendingIndexUpdates();
+        const latestDoc = documents.get(uri) ?? doc;
+        const result = await workspaceManager.getReferences(
+          uri,
+          params.position,
+          Boolean(params.context?.includeDeclaration),
+          { version: latestDoc.version, text: latestDoc.getText() },
+          findOpenDocumentText
+        );
+        hasShownPrismLoadError = false;
+        return result;
+      } catch (err) {
+        connection.console.error(
+          `PrismCop failed to find references for ${uri}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return [];
+      }
+    });
+  }
+
+  if (typeof connection.onPrepareRename === "function") {
+    connection.onPrepareRename(async (params) => {
+      const uri = params.textDocument.uri;
+      const doc = documents.get(uri);
+      if (!doc) return null;
+      workspaceManager.notifyUserActivity();
+      try {
+        await flushPendingIndexUpdates();
+        const latestDoc = documents.get(uri) ?? doc;
+        const result = await workspaceManager.prepareRename(
+          uri,
+          params.position,
+          { version: latestDoc.version, text: latestDoc.getText() }
+        );
+        hasShownPrismLoadError = false;
+        return result;
+      } catch (err) {
+        connection.console.error(
+          `PrismCop failed to prepare rename for ${uri}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return null;
+      }
+    });
+  }
+
+  if (typeof connection.onRenameRequest === "function") {
+    connection.onRenameRequest(async (params) => {
+      const uri = params.textDocument.uri;
+      const doc = documents.get(uri);
+      if (!doc) return null;
+      workspaceManager.notifyUserActivity();
+      try {
+        await flushPendingIndexUpdates();
+        const latestDoc = documents.get(uri) ?? doc;
+        const result = await workspaceManager.rename(
+          uri,
+          params.position,
+          params.newName,
+          { version: latestDoc.version, text: latestDoc.getText() },
+          findOpenDocumentText
+        );
+        hasShownPrismLoadError = false;
+        return result;
+      } catch (err) {
+        connection.console.error(
+          `PrismCop failed to rename symbol for ${uri}: ${
             err instanceof Error ? err.message : String(err)
           }`
         );

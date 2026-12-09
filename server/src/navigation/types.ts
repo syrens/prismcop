@@ -30,6 +30,60 @@ export interface IndexedSymbol {
   superclass?: string;
   mixins?: string[];
   targetClassName?: string;
+  /** Transient metadata set only when resolved to a `db/schema.rb` column. */
+  schemaColumnMeta?: {
+    tableName: string;
+    columnType: string;
+    nullable?: boolean;
+    defaultValue?: string;
+  };
+  /** Transient flag set only when resolved to an `app/views/**` file. */
+  isViewTarget?: boolean;
+}
+
+export type IndexedReferenceKind =
+  | "call"
+  | "constant"
+  | "callback"
+  | "block_pass";
+
+export interface IndexedReference {
+  name: string;
+  kind: IndexedReferenceKind;
+  line: number;
+  character: number;
+  length: number;
+  receiverHint?: string;
+  /**
+   * Enclosing lexical class/module namespace (`ctx.namespaces.join("::")`) for
+   * unqualified constant reads (sibling-namespace isolation) and untyped
+   * explicit-receiver calls (protected method peer-receiver matching).
+   */
+  namespaceContext?: string;
+}
+
+export interface IndexedSchemaColumn {
+  name: string;
+  columnType: string;
+  nullable?: boolean;
+  defaultValue?: string;
+  line: number;
+  character: number;
+  length: number;
+}
+
+export interface IndexedSchemaTable {
+  tableName: string;
+  line: number;
+  character: number;
+  length: number;
+  columns: IndexedSchemaColumn[];
+}
+
+export interface IndexedSchemaSnapshot {
+  mtimeMs: number;
+  size: number;
+  tables: IndexedSchemaTable[];
 }
 
 export interface IndexedClassMeta {
@@ -37,6 +91,7 @@ export interface IndexedClassMeta {
   name: string;
   kind: "class" | "module";
   superclass?: string;
+  tableName?: string;
   includes: string[];
   extends: string[];
   prepends: string[];

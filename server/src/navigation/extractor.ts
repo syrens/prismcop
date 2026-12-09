@@ -9,6 +9,7 @@ import type { ParsedRubyDocument, SourceMapper } from "../parser.js";
 import {
   filePathToUri,
   type IndexedClassMeta,
+  type IndexedReference,
   type IndexedSymbol,
   type SymbolVisibility,
 } from "./types.js";
@@ -34,6 +35,65 @@ const PLURAL_ASSOCIATION_METHODS = new Set([
 ]);
 
 const MIXIN_DSL_METHODS = new Set(["include", "extend", "prepend"]);
+
+export const RAILS_CALLBACK_DSL_METHODS = new Set([
+  "validate",
+  "before_validation",
+  "after_validation",
+  "before_save",
+  "after_save",
+  "around_save",
+  "before_create",
+  "after_create",
+  "around_create",
+  "before_update",
+  "after_update",
+  "around_update",
+  "before_destroy",
+  "after_destroy",
+  "around_destroy",
+  "after_commit",
+  "after_create_commit",
+  "after_update_commit",
+  "after_destroy_commit",
+  "after_save_commit",
+  "after_rollback",
+  "after_initialize",
+  "after_find",
+  "after_touch",
+  "before_action",
+  "after_action",
+  "around_action",
+  "prepend_before_action",
+  "prepend_after_action",
+  "prepend_around_action",
+  "append_before_action",
+  "append_after_action",
+  "append_around_action",
+  "skip_before_action",
+  "skip_after_action",
+  "skip_around_action",
+  "helper_method",
+]);
+
+const CONSTRUCTOR_HINT_METHODS = new Set([
+  "new",
+  "find",
+  "find_by",
+  "find_by!",
+  "create",
+  "create!",
+  "build",
+  "first",
+  "first!",
+  "last",
+  "last!",
+  "take",
+  "take!",
+  "find_or_create_by",
+  "find_or_create_by!",
+  "find_or_initialize_by",
+]);
 
 const VISIBILITY_METHODS = new Set<SymbolVisibility>([
   "public",
@@ -277,6 +337,7 @@ function splitNamespacePath(rawPath: string): {
 export interface FileExtractionResult {
   symbols: IndexedSymbol[];
   classMetas: IndexedClassMeta[];
+  references: IndexedReference[];
 }
 
 interface ExtractScope {
@@ -471,7 +532,13 @@ export function extractFileSymbols(
       return;
     }
 
-    if (type === "ConstantWriteNode") {
+    if (
+      type === "ConstantWriteNode" ||
+      type === "ConstantOrWriteNode" ||
+      type === "ConstantAndWriteNode" ||
+      type === "ConstantOperatorWriteNode" ||
+      type === "ConstantTargetNode"
+    ) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const cw = node as any;
       const name = typeof cw.name === "string" ? cw.name : "";
@@ -479,7 +546,11 @@ export function extractFileSymbols(
       const containerName = scope.namespaceSegments.join("::");
       const qualifiedName = containerName ? `${containerName}::${name}` : name;
       const range = locationToRange(mapper, cw.location);
-      const selectionRange = safeSelectionRange(mapper, range, cw.nameLoc);
+      const selectionRange = safeSelectionRange(
+        mapper,
+        range,
+        cw.nameLoc ?? cw.location
+      );
       const rawSig = mapper
         .sliceBytes(cw.location.startOffset, cw.location.length)
         .split(/\r?\n/)[0]!
@@ -548,14 +619,29 @@ export function extractFileSymbols(
     if (type === "CallNode") {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const call = node as any;
+      const args: unknown[] = Array.isArray(call.arguments_?.arguments_)
+        ? call.arguments_.arguments_
+        : [];
+
+      // Record explicit `self.table_name = "legacy_users"` on enclosing class metadata
+      if (
+        call.name === "table_name=" &&
+        call.receiver?.constructor?.name === "SelfNode" &&
+        scope.classMeta &&
+        args.length > 0
+      ) {
+        const explicitTable = readSymbolOrStringValue(args[0]);
+        if (explicitTable) {
+          scope.classMeta.tableName = explicitTable;
+        }
+        return;
+      }
+
       if (call.receiver !== null || typeof call.name !== "string") {
         return;
       }
 
       const callName: string = call.name;
-      const args: unknown[] = Array.isArray(call.arguments_?.arguments_)
-        ? call.arguments_.arguments_
-        : [];
       const containerName = scope.namespaceSegments.join("::");
 
       // 1. Visibility modifiers (`private`, `protected`, `public`, `private_class_method`, `public_class_method`)
@@ -821,5 +907,386 @@ export function extractFileSymbols(
     inSingletonClass: false,
   });
 
-  return { symbols, classMetas };
+  const references = collectFileReferences(parsed.result.value, mapper);
+
+  return { symbols, classMetas, references };
+}
+
+function byteLocToCoords(
+  mapper: SourceMapper,
+  loc: { startOffset: number; length: number }
+): { line: number; character: number; length: number } {
+  const range = mapper.byteRangeToLspRange(loc.startOffset, loc.length);
+  const length =
+    range.end.line === range.start.line
+      ? Math.max(1, range.end.character - range.start.character)
+      : Math.max(1, loc.length);
+  return {
+    line: range.start.line,
+    character: range.start.character,
+    length,
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function inferExprConstHint(expr: any, mapper: SourceMapper): string | undefined {
+  if (!expr || expr.constructor?.name !== "CallNode") return undefined;
+  if (!CONSTRUCTOR_HINT_METHODS.has(expr.name)) return undefined;
+  const recv = expr.receiver;
+  if (!recv) return undefined;
+  const recvType = recv.constructor?.name;
+  if (recvType === "ConstantReadNode" || recvType === "ConstantPathNode") {
+    const raw = readConstantPathText(recv, mapper);
+    return raw.length > 0 ? raw : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts compact reference occurrences (`call`, `constant`, `callback`,
+ * `block_pass`) from a parsed Ruby AST for O(1) project-wide Find References
+ * and Safe Rename lookups.
+ */
+function collectFileReferences(
+  root: Node,
+  mapper: SourceMapper
+): IndexedReference[] {
+  const refs: IndexedReference[] = [];
+
+  interface RefWalkCtx {
+    namespaces: string[];
+    localTypes: Map<string, string>;
+    ivarTypes: Map<string, string>;
+  }
+
+  const pushRef = (
+    name: string,
+    kind: IndexedReference["kind"],
+    loc: { startOffset: number; length: number } | null | undefined,
+    receiverHint?: string,
+    namespaceContext?: string
+  ): void => {
+    if (!name || !loc || loc.length <= 0) return;
+    const coords = byteLocToCoords(mapper, loc);
+    const ref: IndexedReference = {
+      name,
+      kind,
+      line: coords.line,
+      character: coords.character,
+      length: coords.length,
+    };
+    if (receiverHint) {
+      ref.receiverHint = receiverHint;
+    }
+    if (namespaceContext) {
+      ref.namespaceContext = namespaceContext;
+    }
+    refs.push(ref);
+  };
+
+  const walkRef = (node: Node, ctx: RefWalkCtx): void => {
+    const type = node.constructor.name;
+
+    if (type === "ModuleNode" || type === "ClassNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const decl = node as any;
+      // Walk any parent qualifier on compact `class Orders::SyncService` as a reference
+      if (decl.constantPath?.constructor?.name === "ConstantPathNode" && decl.constantPath.parent) {
+        walkRef(decl.constantPath.parent, ctx);
+      }
+      if (type === "ClassNode" && decl.superclass) {
+        walkRef(decl.superclass, ctx);
+      }
+
+      const rawPath = decl.constantPath
+        ? readConstantPathText(decl.constantPath, mapper)
+        : String(decl.name ?? "");
+      const { rootAnchored, segments } = splitNamespacePath(rawPath);
+      const nextNs = rootAnchored
+        ? segments
+        : [...ctx.namespaces, ...segments];
+
+      if (decl.body) {
+        walkRef(decl.body, {
+          namespaces: nextNs,
+          localTypes: new Map(),
+          ivarTypes: new Map(),
+        });
+      }
+      return;
+    }
+
+    if (type === "DefNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const def = node as any;
+      if (def.receiver) {
+        walkRef(def.receiver, ctx);
+      }
+      if (def.parameters) {
+        walkRef(def.parameters, ctx);
+      }
+      if (def.body) {
+        walkRef(def.body, {
+          namespaces: ctx.namespaces,
+          localTypes: new Map(),
+          ivarTypes: ctx.ivarTypes,
+        });
+      }
+      return;
+    }
+
+    if (type === "ConstantReadNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cr = node as any;
+      if (typeof cr.name === "string" && cr.name.length > 0) {
+        const nsCtx = ctx.namespaces.join("::") || undefined;
+        pushRef(cr.name, "constant", cr.location, undefined, nsCtx);
+      }
+      return;
+    }
+
+    if (
+      type === "ConstantOrWriteNode" ||
+      type === "ConstantAndWriteNode" ||
+      type === "ConstantOperatorWriteNode" ||
+      type === "ConstantTargetNode"
+    ) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cw = node as any;
+      if (typeof cw.name === "string" && cw.name.length > 0) {
+        const nsCtx = ctx.namespaces.join("::") || undefined;
+        pushRef(
+          cw.name,
+          "constant",
+          cw.nameLoc ?? cw.location,
+          undefined,
+          nsCtx
+        );
+      }
+      if (cw.value) {
+        walkRef(cw.value, ctx);
+      }
+      return;
+    }
+
+    if (type === "ConstantPathNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cp = node as any;
+      if (cp.parent) {
+        walkRef(cp.parent, ctx);
+      }
+      const name = typeof cp.name === "string" ? cp.name : "";
+      if (name) {
+        const fullPath = readConstantPathText(cp, mapper);
+        pushRef(name, "constant", cp.nameLoc ?? cp.location, fullPath || undefined);
+      }
+      return;
+    }
+
+    if (type === "ConstantWriteNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cw = node as any;
+      if (cw.value) {
+        walkRef(cw.value, ctx);
+      }
+      return;
+    }
+
+    if (type === "ConstantPathWriteNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cpw = node as any;
+      if (cpw.target?.constructor?.name === "ConstantPathNode" && cpw.target.parent) {
+        walkRef(cpw.target.parent, ctx);
+      }
+      if (cpw.value) {
+        walkRef(cpw.value, ctx);
+      }
+      return;
+    }
+
+    if (type === "LocalVariableWriteNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const lvw = node as any;
+      if (lvw.value) {
+        const hint = inferExprConstHint(lvw.value, mapper);
+        if (hint && typeof lvw.name === "string") {
+          ctx.localTypes.set(lvw.name, hint);
+        }
+        walkRef(lvw.value, ctx);
+      }
+      return;
+    }
+
+    if (type === "InstanceVariableWriteNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ivw = node as any;
+      if (ivw.value) {
+        const hint = inferExprConstHint(ivw.value, mapper);
+        if (hint && typeof ivw.name === "string") {
+          ctx.ivarTypes.set(ivw.name, hint);
+        }
+        walkRef(ivw.value, ctx);
+      }
+      return;
+    }
+
+    if (type === "BlockArgumentNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ba = node as any;
+      if (ba.expression?.constructor?.name === "SymbolNode") {
+        const symName = readSymbolOrStringValue(ba.expression);
+        if (symName) {
+          pushRef(
+            symName,
+            "block_pass",
+            ba.expression.valueLoc ?? ba.expression.location
+          );
+        }
+        return;
+      }
+      if (ba.expression) {
+        walkRef(ba.expression, ctx);
+      }
+      return;
+    }
+
+    if (type === "CallNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const call = node as any;
+      const enclosingClass = ctx.namespaces.join("::");
+      const callName = typeof call.name === "string" ? call.name : "";
+
+      if (call.receiver) {
+        walkRef(call.receiver, ctx);
+      }
+
+      if (callName && call.messageLoc) {
+        let receiverHint: string | undefined;
+        if (!call.receiver || call.receiver.constructor?.name === "SelfNode") {
+          receiverHint = enclosingClass || "self";
+        } else {
+          const rType = call.receiver.constructor?.name;
+          if (rType === "ConstantReadNode" || rType === "ConstantPathNode") {
+            receiverHint = readConstantPathText(call.receiver, mapper) || undefined;
+          } else if (
+            rType === "LocalVariableReadNode" &&
+            typeof call.receiver.name === "string"
+          ) {
+            receiverHint = ctx.localTypes.get(call.receiver.name);
+          } else if (
+            rType === "InstanceVariableReadNode" &&
+            typeof call.receiver.name === "string"
+          ) {
+            receiverHint = ctx.ivarTypes.get(call.receiver.name);
+          }
+        }
+        pushRef(
+          callName,
+          "call",
+          call.messageLoc,
+          receiverHint,
+          !receiverHint && enclosingClass ? enclosingClass : undefined
+        );
+      }
+
+      const args: unknown[] = Array.isArray(call.arguments_?.arguments_)
+        ? call.arguments_.arguments_
+        : [];
+
+      // Rails callbacks: `before_action :load_order, :authorize_order`
+      if (
+        call.receiver === null &&
+        RAILS_CALLBACK_DSL_METHODS.has(callName) &&
+        args.length > 0
+      ) {
+        for (const arg of args) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const a = arg as any;
+          if (a?.constructor?.name === "SymbolNode") {
+            const symVal = readSymbolOrStringValue(a);
+            if (symVal) {
+              pushRef(
+                symVal,
+                "callback",
+                a.valueLoc ?? a.location,
+                enclosingClass || "self"
+              );
+            }
+          }
+        }
+      }
+
+      if (call.arguments_) {
+        walkRef(call.arguments_, ctx);
+      }
+      if (call.block) {
+        walkRef(call.block, ctx);
+      }
+      return;
+    }
+
+    if (
+      type === "CallOrWriteNode" ||
+      type === "CallAndWriteNode" ||
+      type === "CallOperatorWriteNode"
+    ) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const call = node as any;
+      const enclosingClass = ctx.namespaces.join("::");
+      const readName = typeof call.readName === "string" ? call.readName : "";
+
+      if (call.receiver) {
+        walkRef(call.receiver, ctx);
+      }
+
+      if (readName && call.messageLoc) {
+        let receiverHint: string | undefined;
+        if (!call.receiver || call.receiver.constructor?.name === "SelfNode") {
+          receiverHint = enclosingClass || "self";
+        } else {
+          const rType = call.receiver.constructor?.name;
+          if (rType === "ConstantReadNode" || rType === "ConstantPathNode") {
+            receiverHint =
+              readConstantPathText(call.receiver, mapper) || undefined;
+          } else if (
+            rType === "LocalVariableReadNode" &&
+            typeof call.receiver.name === "string"
+          ) {
+            receiverHint = ctx.localTypes.get(call.receiver.name);
+          } else if (
+            rType === "InstanceVariableReadNode" &&
+            typeof call.receiver.name === "string"
+          ) {
+            receiverHint = ctx.ivarTypes.get(call.receiver.name);
+          }
+        }
+        pushRef(
+          readName,
+          "call",
+          call.messageLoc,
+          receiverHint,
+          !receiverHint && enclosingClass ? enclosingClass : undefined
+        );
+      }
+
+      if (call.value) {
+        walkRef(call.value, ctx);
+      }
+      return;
+    }
+
+    for (const child of node.compactChildNodes()) {
+      if (child) {
+        walkRef(child, ctx);
+      }
+    }
+  };
+
+  walkRef(root, {
+    namespaces: [],
+    localTypes: new Map(),
+    ivarTypes: new Map(),
+  });
+
+  return refs;
 }

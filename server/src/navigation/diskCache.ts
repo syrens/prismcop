@@ -10,13 +10,19 @@ import {
 import {
   filePathToUri,
   type IndexedClassMeta,
+  type IndexedReference,
+  type IndexedReferenceKind,
+  type IndexedSchemaColumn,
+  type IndexedSchemaSnapshot,
+  type IndexedSchemaTable,
   type IndexedSymbol,
   type IndexedSymbolKind,
   type SymbolVisibility,
 } from "./types.js";
 
-export const INDEX_CACHE_SCHEMA_VERSION = 1;
-export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.2";
+export const INDEX_CACHE_SCHEMA_VERSION = 2;
+export const SNAPSHOT_SCHEMA_VERSION = INDEX_CACHE_SCHEMA_VERSION;
+export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.3";
 
 export interface CompactDiskSymbol {
   name: string;
@@ -37,6 +43,7 @@ export interface CompactDiskClassMeta {
   name: string;
   kind: "class" | "module";
   superclass?: string;
+  tableName?: string;
   includes: string[];
   extends: string[];
   prepends: string[];
@@ -47,6 +54,7 @@ export interface DiskCacheFileEntry {
   size: number;
   symbols: CompactDiskSymbol[];
   classes: CompactDiskClassMeta[];
+  refs: IndexedReference[];
 }
 
 export interface ProjectIndexSnapshot {
@@ -54,6 +62,7 @@ export interface ProjectIndexSnapshot {
   prismcopVersion: string;
   projectRoot: string;
   files: Record<string, DiskCacheFileEntry>;
+  schemaTables?: IndexedSchemaSnapshot;
 }
 
 export interface HydratedDiskFileEntry {
@@ -63,6 +72,12 @@ export interface HydratedDiskFileEntry {
   size: number;
   symbols: IndexedSymbol[];
   classMetas: IndexedClassMeta[];
+  references: IndexedReference[];
+}
+
+export interface HydratedProjectSnapshot {
+  files: HydratedDiskFileEntry[];
+  schemaTables?: IndexedSchemaSnapshot;
 }
 
 const VALID_SYMBOL_KINDS = new Set<IndexedSymbolKind>([
@@ -80,6 +95,13 @@ const VALID_SYMBOL_VISIBILITIES = new Set<SymbolVisibility>([
   "public",
   "private",
   "protected",
+]);
+
+const VALID_REFERENCE_KINDS = new Set<IndexedReferenceKind>([
+  "call",
+  "constant",
+  "callback",
+  "block_pass",
 ]);
 
 const RETRYABLE_RENAME_ERROR_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
@@ -204,8 +226,131 @@ export function compactClassMetasForDisk(
       prepends: meta.prepends,
     };
     if (meta.superclass !== undefined) out.superclass = meta.superclass;
+    if (meta.tableName !== undefined) out.tableName = meta.tableName;
     return out;
   });
+}
+
+export function compactReferencesForDisk(
+  references: readonly IndexedReference[]
+): IndexedReference[] {
+  return references.map((r) => {
+    const out: IndexedReference = {
+      name: r.name,
+      kind: r.kind,
+      line: r.line,
+      character: r.character,
+      length: r.length,
+    };
+    if (r.receiverHint !== undefined) out.receiverHint = r.receiverHint;
+    if (r.namespaceContext !== undefined) {
+      out.namespaceContext = r.namespaceContext;
+    }
+    return out;
+  });
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value >= 0
+  );
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value > 0
+  );
+}
+
+function validateSchemaSnapshot(raw: unknown): IndexedSchemaSnapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Record<string, unknown>;
+  if (
+    typeof s["mtimeMs"] !== "number" ||
+    !Number.isFinite(s["mtimeMs"]) ||
+    typeof s["size"] !== "number" ||
+    !Number.isFinite(s["size"]) ||
+    !Array.isArray(s["tables"])
+  ) {
+    return null;
+  }
+
+  const tables: IndexedSchemaTable[] = [];
+  for (const t of s["tables"]) {
+    if (!t || typeof t !== "object") return null;
+    const tr = t as Record<string, unknown>;
+    if (
+      typeof tr["tableName"] !== "string" ||
+      tr["tableName"].length === 0 ||
+      !isNonNegativeInt(tr["line"]) ||
+      !isNonNegativeInt(tr["character"]) ||
+      !isPositiveInt(tr["length"]) ||
+      !Array.isArray(tr["columns"])
+    ) {
+      return null;
+    }
+
+    const columns: IndexedSchemaColumn[] = [];
+    for (const c of tr["columns"]) {
+      if (!c || typeof c !== "object") return null;
+      const cr = c as Record<string, unknown>;
+      if (
+        typeof cr["name"] !== "string" ||
+        cr["name"].length === 0 ||
+        typeof cr["columnType"] !== "string" ||
+        cr["columnType"].length === 0 ||
+        !isNonNegativeInt(cr["line"]) ||
+        !isNonNegativeInt(cr["character"]) ||
+        !isPositiveInt(cr["length"])
+      ) {
+        return null;
+      }
+      if (
+        cr["nullable"] !== undefined &&
+        typeof cr["nullable"] !== "boolean"
+      ) {
+        return null;
+      }
+      if (
+        cr["defaultValue"] !== undefined &&
+        typeof cr["defaultValue"] !== "string"
+      ) {
+        return null;
+      }
+      const col: IndexedSchemaColumn = {
+        name: cr["name"],
+        columnType: cr["columnType"],
+        line: cr["line"],
+        character: cr["character"],
+        length: cr["length"],
+      };
+      if (typeof cr["nullable"] === "boolean") col.nullable = cr["nullable"];
+      if (typeof cr["defaultValue"] === "string") {
+        col.defaultValue = cr["defaultValue"];
+      }
+      columns.push(col);
+    }
+
+    tables.push({
+      tableName: tr["tableName"],
+      line: tr["line"],
+      character: tr["character"],
+      length: tr["length"],
+      columns,
+    });
+  }
+
+  return {
+    mtimeMs: s["mtimeMs"],
+    size: s["size"],
+    tables,
+  };
 }
 
 /**
@@ -215,7 +360,7 @@ export function compactClassMetasForDisk(
 export async function loadProjectSnapshot(
   storagePath: string,
   projectRoot: string
-): Promise<HydratedDiskFileEntry[] | null> {
+): Promise<HydratedProjectSnapshot | null> {
   const snapshotPath = getIndexSnapshotPath(storagePath, projectRoot);
   let raw: string;
   try {
@@ -266,7 +411,8 @@ export async function loadProjectSnapshot(
       typeof entry.size !== "number" ||
       !Number.isFinite(entry.size) ||
       !Array.isArray(entry.symbols) ||
-      !Array.isArray(entry.classes)
+      !Array.isArray(entry.classes) ||
+      !Array.isArray(entry.refs)
     ) {
       return discardCorrupt();
     }
@@ -344,6 +490,9 @@ export async function loadProjectSnapshot(
       if (m.superclass !== undefined && typeof m.superclass !== "string") {
         return discardCorrupt();
       }
+      if (m.tableName !== undefined && typeof m.tableName !== "string") {
+        return discardCorrupt();
+      }
       const fullMeta: IndexedClassMeta = {
         qualifiedName: m.qualifiedName,
         name: m.name,
@@ -354,7 +503,49 @@ export async function loadProjectSnapshot(
         filePath,
       };
       if (m.superclass !== undefined) fullMeta.superclass = m.superclass;
+      if (m.tableName !== undefined) fullMeta.tableName = m.tableName;
       classMetas.push(fullMeta);
+    }
+
+    const references: IndexedReference[] = [];
+    for (const r of entry.refs) {
+      if (
+        !r ||
+        typeof r !== "object" ||
+        typeof r.name !== "string" ||
+        r.name.length === 0 ||
+        typeof r.kind !== "string" ||
+        !VALID_REFERENCE_KINDS.has(r.kind as IndexedReferenceKind) ||
+        !isNonNegativeInt(r.line) ||
+        !isNonNegativeInt(r.character) ||
+        !isPositiveInt(r.length)
+      ) {
+        return discardCorrupt();
+      }
+      if (
+        r.receiverHint !== undefined &&
+        typeof r.receiverHint !== "string"
+      ) {
+        return discardCorrupt();
+      }
+      if (
+        r.namespaceContext !== undefined &&
+        typeof r.namespaceContext !== "string"
+      ) {
+        return discardCorrupt();
+      }
+      const ref: IndexedReference = {
+        name: r.name,
+        kind: r.kind as IndexedReferenceKind,
+        line: r.line,
+        character: r.character,
+        length: r.length,
+      };
+      if (r.receiverHint !== undefined) ref.receiverHint = r.receiverHint;
+      if (r.namespaceContext !== undefined) {
+        ref.namespaceContext = r.namespaceContext;
+      }
+      references.push(ref);
     }
 
     hydrated.push({
@@ -364,10 +555,23 @@ export async function loadProjectSnapshot(
       size: entry.size,
       symbols,
       classMetas,
+      references,
     });
   }
 
-  return hydrated;
+  let schemaTables: IndexedSchemaSnapshot | undefined;
+  if (snap.schemaTables !== undefined) {
+    const validatedSchema = validateSchemaSnapshot(snap.schemaTables);
+    if (!validatedSchema) {
+      return discardCorrupt();
+    }
+    schemaTables = validatedSchema;
+  }
+
+  return {
+    files: hydrated,
+    ...(schemaTables ? { schemaTables } : {}),
+  };
 }
 
 /**
@@ -379,7 +583,7 @@ export async function saveProjectSnapshot(
   storagePath: string,
   projectRoot: string,
   files: Record<string, DiskCacheFileEntry>,
-  options: SaveSnapshotOptions = {}
+  options: SaveSnapshotOptions & { schemaTables?: IndexedSchemaSnapshot } = {}
 ): Promise<boolean> {
   const snapshotPath = getIndexSnapshotPath(storagePath, projectRoot);
   const dir = path.dirname(snapshotPath);
@@ -392,6 +596,7 @@ export async function saveProjectSnapshot(
     prismcopVersion: INDEX_CACHE_PRISMCOP_VERSION,
     projectRoot,
     files,
+    ...(options.schemaTables ? { schemaTables: options.schemaTables } : {}),
   };
 
   try {

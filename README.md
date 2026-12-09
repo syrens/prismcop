@@ -7,8 +7,8 @@
 ## Why PrismCop?
 
 - **Zero Host Dependencies:** Runs 100% in Node.js via `@ruby/prism` WASM—ideal for Docker-only workflows, Windows, and low-spec machines.
-- **RuboCop-Compatible Linting & Auto-Fix:** 59 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + `inherit_from`, safe/unsafe quick-fixes, `Format Document`, and live Status Bar counts.
-- **Zero-Dependency Navigation:** `Cmd + Click` / `F12` Go to Definition, Hover with clickable `file://` links & lazy doc comments, Workspace Symbols (`Cmd + T`), and Document Outline.
+- **RuboCop-Compatible Linting & Auto-Fix:** 62 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + `inherit_from`, safe/unsafe quick-fixes, `Format Document`, and live Status Bar counts.
+- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `db/schema.rb` columns and Rails views/partials), Hover with clickable links & lazy docs, Find All References (`Shift + F12`), Safe Rename (`F2`), Workspace Symbols (`Cmd + T`), and Outline.
 - **Featherweight & Fast:** Persistent disk cache (`<150ms` warm boot), `stat`-only incremental reconciliation, time-sliced CPU scheduling, and `*_spec.rb` skipped in background scans by default.
 - **Multi-Ruby (`2.1.5`–`4.0+`) & Multi-Rails (`3.2`–`8.x`):** Automatic per-project version and root discovery—even across multiple apps open in a single window.
 - **Built-In Mentorship:** Clickable cop codes open concise Bad-vs-Good guides under [`docs/cops/`](docs/cops/).
@@ -29,12 +29,12 @@
 
 > **Tip:** Already using Ruby LSP or Solargraph? Set `"prismcop.navigation.enabled": false` to keep PrismCop diagnostics & auto-fixes without duplicate navigation. Run **`PrismCop: Restart Server`** or **`PrismCop: Rebuild Symbol Index`** from the Command Palette anytime.
 
-## Included Rules (59 Cops / 11 Departments)
+## Included Rules (62 Cops / 11 Departments)
 
 | Department               | Count | What It Catches                                                                        |
 | :----------------------- | :---: | :------------------------------------------------------------------------------------- |
-| `Rails/*`                |  16   | ActiveRecord N+1/memory traps (`FindEach`, `Pluck`, `WhereExists`), XSS, timezones, validations |
-| `Lint/*`                 |  15   | Real-time `Lint/Syntax`, debuggers, unused args/vars, duplicate methods, `rescue Exception` |
+| `Rails/*`                |  18   | ActiveRecord traps (`FindEach`, `FindBy`, `Pluck`, `WhereExists`), `NegateInclude`, XSS, timezones |
+| `Lint/*`                 |  16   | Real-time `Lint/Syntax`, debuggers, shadowing, unused args/vars, duplicate methods, `rescue Exception` |
 | `SyntaxCompat/*`         |   6   | Ruby `2.1`–`3.0` syntax incompatibilities (`&.`, `<<~`, `_1`, pattern matching, `def f = x`) |
 | `Style/*`                |   6   | `frozen_string_literal`, hash rockets, guard clauses, redundant `return`, docs         |
 | `Security/*`             |   4   | Dynamic `eval`, unsafe `open`/`URI.open`, `YAML.load` (`<= 3.0`), `Marshal.load`       |
@@ -44,7 +44,7 @@
 | `Bundler/*`, `Gemspec/*` |   2   | Duplicate `gem` declarations and missing `required_ruby_version`                       |
 | `Metrics/*`              |   1   | Method cyclomatic complexity (`Max: 10`)                                               |
 
-See [docs/RULES.md](docs/RULES.md) for the full 59-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
+See [docs/RULES.md](docs/RULES.md) for the full 62-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
 
 ## Zero-Ruby CLI
 
@@ -69,7 +69,7 @@ See [docs/CLI.md](docs/CLI.md) for all flags, `--stdin`/`--format json`/`--paral
 | `prismcop.autocorrect`         | `true`  | Apply auto-corrections automatically on save (`willSaveWaitUntil`).                    |
 | `prismcop.safeAutocorrect`     | `true`  | Restrict save-time fixes to safe auto-corrections (`false` includes unsafe fixes).     |
 | `prismcop.lintMode`            | `false` | Run only critical `Lint/*` and `Security/*` cops.                                      |
-| `prismcop.navigation.enabled`  | `true`  | Enable Go-to-Definition, Hover links, and Workspace Symbols (`false` for Ruby LSP).    |
+| `prismcop.navigation.enabled`  | `true`  | Enable Go-to-Definition, Hover links, Find All References, Safe Rename, and Workspace Symbols (`false` for Ruby LSP). |
 | `prismcop.navigation.indexTests` | `false` | Index `*_spec.rb`/`*_test.rb` in background walks (`spec/support/**` always indexed). |
 | `prismcop.targetRubyVersion`   | `null`  | Explicit Ruby version (e.g., `"2.6"`, `"3.2"`, `"4.0"`); auto-detected when `null`.    |
 | `prismcop.targetRailsVersion`  | `null`  | Explicit Rails version (e.g., `"3.2"`, `"5.2"`, `"8.0"`); auto-detected when `null`.   |

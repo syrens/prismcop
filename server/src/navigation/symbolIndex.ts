@@ -12,6 +12,7 @@ import { parseRuby, type ParsedRubyDocument } from "../parser.js";
 import type { WorkspaceConfig } from "../types.js";
 import {
   compactClassMetasForDisk,
+  compactReferencesForDisk,
   compactSymbolsForDisk,
   deleteProjectSnapshot,
   type DiskCacheFileEntry,
@@ -21,10 +22,15 @@ import {
   type SaveSnapshotOptions,
 } from "./diskCache.js";
 import { extractFileSymbols } from "./extractor.js";
+import { parseSchemaFile } from "./schemaParser.js";
 import {
   DEFAULT_NAVIGATION_INDEX_TESTS,
   DEFAULT_NAVIGATION_MAX_FILES,
+  filePathToUri,
   type IndexedClassMeta,
+  type IndexedReference,
+  type IndexedSchemaSnapshot,
+  type IndexedSchemaTable,
   type IndexedSymbol,
   MAX_INDEXABLE_FILE_BYTES,
 } from "./types.js";
@@ -147,6 +153,14 @@ export interface DiskBackedFileRecord {
   size: number;
   symbols: IndexedSymbol[];
   classMetas: IndexedClassMeta[];
+  references: IndexedReference[];
+}
+
+export interface IndexedReferenceEntry {
+  filePath: string;
+  relativePath: string;
+  uri: string;
+  ref: IndexedReference;
 }
 
 /**
@@ -163,9 +177,13 @@ export class ProjectSymbolIndex {
   readonly byQualifiedName = new Map<string, IndexedSymbol[]>();
   readonly classesByName = new Map<string, IndexedClassMeta[]>();
   readonly classesByQualifiedName = new Map<string, IndexedClassMeta[]>();
+  readonly refsByName = new Map<string, IndexedReferenceEntry[]>();
+  readonly schemaTablesByName = new Map<string, IndexedSchemaTable>();
+  private readonly refsByFile = new Map<string, IndexedReference[]>();
   private readonly classMetaByFile = new Map<string, IndexedClassMeta[]>();
   private readonly filePathByKey = new Map<string, string>();
   private readonly diskEntries = new Map<string, DiskBackedFileRecord>();
+  private schemaMeta?: { mtimeMs: number; size: number };
   private diskDirty = false;
 
   constructor(projectRoot: string) {
@@ -213,6 +231,53 @@ export class ProjectSymbolIndex {
     return [...this.diskEntries.keys()];
   }
 
+  getSchemaMeta(): { mtimeMs: number; size: number } | undefined {
+    return this.schemaMeta;
+  }
+
+  getSchemaTable(tableName: string): IndexedSchemaTable | undefined {
+    return this.schemaTablesByName.get(tableName);
+  }
+
+  getAllSchemaTables(): IndexedSchemaTable[] {
+    return [...this.schemaTablesByName.values()];
+  }
+
+  getSchemaSnapshot(): IndexedSchemaSnapshot | undefined {
+    if (!this.schemaMeta) return undefined;
+    return {
+      mtimeMs: this.schemaMeta.mtimeMs,
+      size: this.schemaMeta.size,
+      tables: this.getAllSchemaTables(),
+    };
+  }
+
+  setSchemaTables(
+    tables: readonly IndexedSchemaTable[],
+    mtimeMs: number,
+    size: number,
+    markDirty = true
+  ): void {
+    this.schemaTablesByName.clear();
+    for (const table of tables) {
+      this.schemaTablesByName.set(table.tableName, table);
+    }
+    this.schemaMeta = { mtimeMs, size };
+    if (markDirty) {
+      this.diskDirty = true;
+    }
+  }
+
+  clearSchemaTables(markDirty = true): boolean {
+    const had = this.schemaMeta !== undefined || this.schemaTablesByName.size > 0;
+    this.schemaTablesByName.clear();
+    this.schemaMeta = undefined;
+    if (had && markDirty) {
+      this.diskDirty = true;
+    }
+    return had;
+  }
+
   /**
    * Updates ONLY the live RAM index for `filePath` (used for unsaved open buffers
    * so dirty edits never poison the persisted disk cache).
@@ -220,7 +285,8 @@ export class ProjectSymbolIndex {
   updateFile(
     filePath: string,
     symbols: IndexedSymbol[],
-    classMetas: IndexedClassMeta[]
+    classMetas: IndexedClassMeta[],
+    references: IndexedReference[] = []
   ): void {
     const canonicalFile = canonicalizePath(filePath);
     const fileKey = normalizePathKey(canonicalFile);
@@ -240,6 +306,22 @@ export class ProjectSymbolIndex {
         addToMultiMap(this.classesByQualifiedName, meta.qualifiedName, meta);
       }
     }
+
+    if (references.length > 0) {
+      const relativePath =
+        normalizePosixPath(computeRelativePath(this.projectRoot, canonicalFile)) ||
+        canonicalFile;
+      const uri = filePathToUri(canonicalFile);
+      this.refsByFile.set(fileKey, references);
+      for (const ref of references) {
+        addToMultiMap(this.refsByName, ref.name, {
+          filePath: canonicalFile,
+          relativePath,
+          uri,
+          ref,
+        });
+      }
+    }
   }
 
   /**
@@ -254,7 +336,8 @@ export class ProjectSymbolIndex {
     symbols: IndexedSymbol[],
     classMetas: IndexedClassMeta[],
     updateRam = true,
-    markDirty = true
+    markDirty = true,
+    references: IndexedReference[] = []
   ): void {
     const canonicalFile = canonicalizePath(filePath);
     const fileKey = normalizePathKey(canonicalFile);
@@ -268,6 +351,7 @@ export class ProjectSymbolIndex {
         size,
         symbols,
         classMetas,
+        references,
       });
       if (markDirty) {
         this.diskDirty = true;
@@ -275,7 +359,7 @@ export class ProjectSymbolIndex {
     }
 
     if (updateRam) {
-      this.updateFile(canonicalFile, symbols, classMetas);
+      this.updateFile(canonicalFile, symbols, classMetas, references);
     }
   }
 
@@ -285,7 +369,8 @@ export class ProjectSymbolIndex {
    */
   hydrateFromDisk(
     entries: readonly HydratedDiskFileEntry[],
-    openFileKeys: ReadonlySet<string>
+    openFileKeys: ReadonlySet<string>,
+    schemaTables?: IndexedSchemaSnapshot
   ): void {
     for (const entry of entries) {
       const fileKey = normalizePathKey(entry.filePath);
@@ -298,6 +383,15 @@ export class ProjectSymbolIndex {
         entry.symbols,
         entry.classMetas,
         !isOpen,
+        false,
+        entry.references
+      );
+    }
+    if (schemaTables) {
+      this.setSchemaTables(
+        schemaTables.tables,
+        schemaTables.mtimeMs,
+        schemaTables.size,
         false
       );
     }
@@ -315,6 +409,7 @@ export class ProjectSymbolIndex {
         size: entry.size,
         symbols: compactSymbolsForDisk(entry.symbols),
         classes: compactClassMetasForDisk(entry.classMetas),
+        refs: compactReferencesForDisk(entry.references),
       };
     }
     return files;
@@ -395,6 +490,22 @@ export class ProjectSymbolIndex {
       }
       this.classMetaByFile.delete(fileKey);
     }
+
+    const oldRefs = this.refsByFile.get(fileKey);
+    if (oldRefs) {
+      const affectedRefNames = new Set<string>();
+      for (const ref of oldRefs) {
+        affectedRefNames.add(ref.name);
+      }
+      for (const name of affectedRefNames) {
+        removeFromMultiMap(
+          this.refsByName,
+          name,
+          (entry) => normalizePathKey(entry.filePath) === fileKey
+        );
+      }
+      this.refsByFile.delete(fileKey);
+    }
   }
 
   allSymbols(): IndexedSymbol[] {
@@ -413,6 +524,10 @@ export class ProjectSymbolIndex {
     this.byQualifiedName.clear();
     this.classesByName.clear();
     this.classesByQualifiedName.clear();
+    this.refsByName.clear();
+    this.refsByFile.clear();
+    this.schemaTablesByName.clear();
+    this.schemaMeta = undefined;
     this.classMetaByFile.clear();
     this.filePathByKey.clear();
     this.diskEntries.clear();
@@ -800,12 +915,12 @@ export class WorkspaceSymbolIndexManager {
   ): void {
     if (this.disposed) return;
     const index = this.getProjectIndex(projectRoot);
-    const { symbols, classMetas } = extractFileSymbols(
+    const { symbols, classMetas, references } = extractFileSymbols(
       parsed,
       filePath,
       index.projectRoot
     );
-    index.updateFile(filePath, symbols, classMetas);
+    index.updateFile(filePath, symbols, classMetas, references);
   }
 
   /**
@@ -822,14 +937,21 @@ export class WorkspaceSymbolIndexManager {
     if (this.disposed) return;
     const index = this.getProjectIndex(projectRoot);
     const canonicalFile = canonicalizePath(filePath);
-    const { symbols, classMetas } = extractFileSymbols(
+    const rel = normalizePosixPath(
+      computeRelativePath(index.projectRoot, canonicalFile)
+    );
+    if (rel === "db/schema.rb") {
+      await this.reconcileSchemaFile(index, index.projectKey, undefined, config);
+      return;
+    }
+
+    const { symbols, classMetas, references } = extractFileSymbols(
       parsed,
       canonicalFile,
       index.projectRoot
     );
-    index.updateFile(canonicalFile, symbols, classMetas);
+    index.updateFile(canonicalFile, symbols, classMetas, references);
 
-    const rel = computeRelativePath(index.projectRoot, canonicalFile);
     if (
       (config && isFileExcluded(canonicalFile, index.projectRoot, config)) ||
       isSkippedTestFile(rel, indexTests)
@@ -848,7 +970,8 @@ export class WorkspaceSymbolIndexManager {
         symbols,
         classMetas,
         false,
-        true
+        true,
+        references
       );
       this.scheduleDiskFlush(index.projectKey);
     } catch {
@@ -872,16 +995,33 @@ export class WorkspaceSymbolIndexManager {
     const canonicalFile = canonicalizePath(filePath);
     const fileKey = normalizePathKey(canonicalFile);
 
-    const shouldAbort = (): boolean =>
+    const isCancelledOrDisposed = (): boolean =>
       this.disposed ||
       (options.expectedGeneration !== undefined &&
-        this.isCancelled(projectKey, options.expectedGeneration)) ||
+        this.isCancelled(projectKey, options.expectedGeneration));
+
+    const shouldAbort = (): boolean =>
+      isCancelledOrDisposed() ||
       (options.skipIfOpen === true && this.openFileKeys.has(fileKey));
 
-    if (shouldAbort()) return "skipped";
+    if (isCancelledOrDisposed()) return "skipped";
 
     const index = this.getProjectIndex(projectRoot);
-    const rel = computeRelativePath(index.projectRoot, canonicalFile);
+    const rel = normalizePosixPath(
+      computeRelativePath(index.projectRoot, canonicalFile)
+    );
+
+    // `db/schema.rb` is generated on disk by migrations; reconcile even if open in a tab
+    if (rel === "db/schema.rb") {
+      return this.reconcileSchemaFile(
+        index,
+        projectKey,
+        options.expectedGeneration,
+        config
+      );
+    }
+
+    if (shouldAbort()) return "skipped";
 
     if (config && isFileExcluded(canonicalFile, index.projectRoot, config)) {
       index.removeDiskFile(canonicalFile, !this.openFileKeys.has(fileKey));
@@ -920,7 +1060,7 @@ export class WorkspaceSymbolIndexManager {
         filepath: canonicalFile,
       });
       if (shouldAbort()) return "skipped";
-      const { symbols, classMetas } = extractFileSymbols(
+      const { symbols, classMetas, references } = extractFileSymbols(
         parsed,
         canonicalFile,
         index.projectRoot
@@ -935,7 +1075,8 @@ export class WorkspaceSymbolIndexManager {
         symbols,
         classMetas,
         true,
-        true
+        true,
+        references
       );
       this.scheduleDiskFlush(projectKey);
       return "parsed";
@@ -960,10 +1101,79 @@ export class WorkspaceSymbolIndexManager {
     const key = normalizePathKey(projectRoot);
     const index = this.projects.get(key);
     if (index) {
+      const rel = normalizePosixPath(
+        computeRelativePath(index.projectRoot, canonicalizePath(filePath))
+      );
+      if (rel === "db/schema.rb") {
+        if (index.clearSchemaTables(true)) {
+          this.scheduleDiskFlush(key);
+        }
+        return;
+      }
       index.removeFile(filePath);
       if (index.isDiskDirty) {
         this.scheduleDiskFlush(key);
       }
+    }
+  }
+
+  private async reconcileSchemaFile(
+    index: ProjectSymbolIndex,
+    projectKey: string,
+    expectedGeneration: number | undefined,
+    config?: WorkspaceConfig
+  ): Promise<"parsed" | "unchanged" | "skipped" | "removed"> {
+    const cancelled = (): boolean =>
+      this.disposed ||
+      (expectedGeneration !== undefined &&
+        this.isCancelled(projectKey, expectedGeneration));
+
+    if (cancelled()) return "skipped";
+    const schemaPath = path.join(index.projectRoot, "db", "schema.rb");
+
+    try {
+      const stats = await stat(schemaPath);
+      if (cancelled()) return "skipped";
+      if (!stats.isFile() || stats.size > MAX_INDEXABLE_FILE_BYTES * 4) {
+        return "skipped";
+      }
+
+      const cached = index.getSchemaMeta();
+      if (
+        cached &&
+        Math.abs(cached.mtimeMs - stats.mtimeMs) < 1 &&
+        cached.size === stats.size
+      ) {
+        return "unchanged";
+      }
+
+      const source = await readFile(schemaPath, "utf8");
+      if (cancelled()) return "skipped";
+      const parsed = await parseRuby(source, {
+        targetRubyVersion: config?.targetRubyVersion ?? 3.3,
+        filepath: schemaPath,
+      });
+      if (cancelled()) return "skipped";
+      const tables = parseSchemaFile(parsed);
+      if (cancelled()) return "skipped";
+
+      index.setSchemaTables(tables, stats.mtimeMs, stats.size, true);
+      this.scheduleDiskFlush(projectKey);
+      return "parsed";
+    } catch (err: unknown) {
+      if (
+        !cancelled() &&
+        err &&
+        typeof err === "object" &&
+        "code" in err &&
+        (err as { code?: string }).code === "ENOENT"
+      ) {
+        if (index.clearSchemaTables(true)) {
+          this.scheduleDiskFlush(projectKey);
+          return "removed";
+        }
+      }
+      return "skipped";
     }
   }
 
@@ -1064,13 +1274,17 @@ export class WorkspaceSymbolIndexManager {
           if (this.disposed) return;
 
           const fileKey = normalizePathKey(ev.filePath);
+          const rel = normalizePosixPath(
+            computeRelativePath(projectRoot, ev.filePath)
+          );
+          const isSchemaFile = rel === "db/schema.rb";
           if (ev.changeType === FileChangeType.Deleted) {
-            if (!this.openFileKeys.has(fileKey)) {
+            if (isSchemaFile || !this.openFileKeys.has(fileKey)) {
               this.removeFile(projectRoot, ev.filePath);
             }
-          } else if (!this.openFileKeys.has(fileKey)) {
+          } else if (isSchemaFile || !this.openFileKeys.has(fileKey)) {
             await this.indexFileFromDisk(projectRoot, ev.filePath, ev.config, {
-              skipIfOpen: true,
+              skipIfOpen: !isSchemaFile,
               skipIfUnchanged: false,
               indexTests: ev.indexTests,
             });
@@ -1188,15 +1402,15 @@ export class WorkspaceSymbolIndexManager {
       try {
         // 1. Attempt instant warm boot from persisted disk snapshot
         if (this.storagePath && index.getDiskFileEntries().length === 0) {
-          const snapshotEntries = await loadProjectSnapshot(
+          const snapshot = await loadProjectSnapshot(
             this.storagePath,
             index.projectRoot
           );
           if (this.isCancelled(key, generation)) return;
-          if (snapshotEntries !== null) {
+          if (snapshot !== null) {
             const validEntries: HydratedDiskFileEntry[] = [];
             let prunedOnLoad = false;
-            for (const entry of snapshotEntries) {
+            for (const entry of snapshot.files) {
               if (
                 (config &&
                   isFileExcluded(entry.filePath, index.projectRoot, config)) ||
@@ -1207,7 +1421,11 @@ export class WorkspaceSymbolIndexManager {
               }
               validEntries.push(entry);
             }
-            index.hydrateFromDisk(validEntries, this.openFileKeys);
+            index.hydrateFromDisk(
+              validEntries,
+              this.openFileKeys,
+              snapshot.schemaTables
+            );
             if (prunedOnLoad) {
               index.markDiskDirty();
             }
@@ -1220,6 +1438,11 @@ export class WorkspaceSymbolIndexManager {
           stats.hydratedFromDisk = true;
           markReady();
         }
+
+        // 1b. Reconcile `<projectRoot>/db/schema.rb` for Rails column navigation
+        //     (explicitly indexed even though db/schema.rb stays excluded from linting)
+        await this.reconcileSchemaFile(index, key, generation, config);
+        if (this.isCancelled(key, generation)) return;
 
         // 2. Collect workspace `.rb` files (priority ordered: app/ & lib/ first)
         const discovered = await this.collectProjectRubyFiles(
@@ -1375,12 +1598,16 @@ export class WorkspaceSymbolIndexManager {
       // Capture snapshot payload and mark clean before async write so concurrent
       // mutations during write re-mark dirty. Restore dirty flag on write failure (H1).
       const files = index.serializeDiskEntries();
+      const schemaTables = index.getSchemaSnapshot();
       index.markDiskClean();
       const written = await saveProjectSnapshot(
         storage,
         index.projectRoot,
         files,
-        this.saveSnapshotOptions
+        {
+          ...this.saveSnapshotOptions,
+          ...(schemaTables ? { schemaTables } : {}),
+        }
       );
       if (!written) {
         index.markDiskDirty();

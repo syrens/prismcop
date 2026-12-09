@@ -2,6 +2,26 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.3] - 2026-12-08
+
+### Added
+
+- **Find All References (`textDocument/references` / `Shift + F12`):**
+  - Added compact per-file `IndexedReference` extraction (`call`, `constant`, `callback`, `block_pass`) with an O(1) `refsByName` index on `ProjectSymbolIndex` and disk cache `schemaVersion: 2`.
+  - Exact single-file lexical scope resolution for local variables & method/block parameters (respecting inner block shadowing), class/module-scoped resolution for instance variables (`@foo`), and project-scoped resolution for methods, constants, scopes, attrs, and associations with receiver/namespace false-positive filtering, `includeDeclaration` support, and a deterministic 200-result cap.
+- **Safe Rename Symbol (`textDocument/prepareRename` + `textDocument/rename` / `F2`):**
+  - High-confidence `prepareRename` guardrails permitting local variables/parameters, instance variables (`@foo`), private/protected methods, and unambiguous project-local classes/modules/constants while cleanly rejecting keywords, operators, `initialize`, `self`, `super`, ambiguous dynamic public callers, schema columns, and view files.
+  - Validates `newName` against Ruby identifier syntax per kind and emits non-overlapping, reverse-sorted `WorkspaceEdit`s scoped strictly inside `projectRoot`.
+- **Rails `db/schema.rb` Column Awareness (`server/src/navigation/schemaParser.ts`):**
+  - Parses `<projectRoot>/db/schema.rb` with `@ruby/prism` (persisted in `schemaVersion: 2` disk snapshots with `stat`-only warm-boot reconciliation while keeping `db/schema.rb` excluded from linting diagnostics), extracting `create_table` blocks, typed columns (`null`/`default`), and `t.timestamps` (`created_at`/`updated_at`).
+  - Supports `self.table_name = "..."` overrides and model-to-table pluralization so `user.email`, `@user.email`, and `self.email` jump directly to `db/schema.rb` and display column type/constraints in Hover.
+- **Rails Controller → View & Partial Navigation (`server/src/navigation/railsViews.ts`):**
+  - Resolves controller action `def <action>` in `app/controllers/**/*_controller.rb` and literal `render` / `render partial:` calls directly to existing templates under `app/views/**` (`.html.erb`, `.turbo_stream.erb`, `.json.jbuilder`, `.text.erb`, `.erb`, `.html.haml`, `.html.slim`) for both Go-to-Definition and Hover links.
+- **3 New High-Signal Mentorship Cops (62 Total Cops across 11 Departments):**
+  - **`Rails/FindBy`:** Flags `.where(...).first`/`.take` (exempting `.order(...)`/`.reorder(...)` chains) with safe auto-fix to `.find_by(...)` + guide (`docs/cops/rails/find_by.md`).
+  - **`Rails/NegateInclude`:** Flags `!collection.include?(item)` on Rails projects with safe auto-fix to `collection.exclude?(item)` + guide (`docs/cops/rails/negate_include.md`).
+  - **`Lint/ShadowingOuterLocalVariable`:** Flags block parameters shadowing outer local variables (exempting `_` and `_`-prefixed parameters) + guide (`docs/cops/lint/shadowing_outer_local_variable.md`).
+
 ## [0.3.2] - 2026-12-08
 
 ### Added

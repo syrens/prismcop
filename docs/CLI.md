@@ -75,7 +75,7 @@ cat app/models/user.rb | prismcop --stdin app/models/user.rb
 | `--parallel`             | —     | Positive integer (default: auto)                    | Number of `worker_threads` workers. Auto-activates `min(CPUs, 8)` at `>= 32` uncached files; pass `1` to disable. |
 | `--no-color`             | —     | Boolean (`false`)                                   | Disable ANSI colors in `text` output (auto-disabled when stdout is not a TTY).                                    |
 | `--stdin`                | —     | `<filename>`                                        | Read Ruby source from `stdin` using `<filename>` as the virtual path.                                             |
-| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.2` and exit `0`.                                                                             |
+| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.3` and exit `0`.                                                                             |
 | `--help`                 | `-h`  | —                                                   | Print CLI usage and exit `0`.                                                                                     |
 
 ---

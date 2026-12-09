@@ -8,25 +8,21 @@ import {
   normalizePosixPath,
 } from "../config.js";
 import type { ParsedRubyDocument, SourceMapper } from "../parser.js";
-import { camelize, singularize } from "./extractor.js";
+import {
+  camelize,
+  RAILS_CALLBACK_DSL_METHODS,
+  singularize,
+} from "./extractor.js";
+import {
+  resolveControllerActionViews,
+  resolveRenderCallViews,
+} from "./railsViews.js";
+import { modelTableNameCandidates } from "./schemaParser.js";
 import type { ProjectSymbolIndex } from "./symbolIndex.js";
-import type { IndexedSymbol } from "./types.js";
+import { filePathToUri, type IndexedSymbol } from "./types.js";
 
 const MAX_HIERARCHY_DEPTH = 8;
 const MAX_FALLBACK_RESULTS = 20;
-
-const RAILS_CALLBACK_METHODS = new Set([
-  "before_action",
-  "after_action",
-  "around_action",
-  "skip_before_action",
-  "before_validation",
-  "before_save",
-  "after_save",
-  "before_create",
-  "after_create",
-  "after_commit",
-]);
 
 const ASSOCIATION_METHODS = new Set([
   "belongs_to",
@@ -201,6 +197,7 @@ type CursorHit =
       kind: "def_name";
       methodName: string;
       isSingleton: boolean;
+      isDslDecl?: boolean;
       originLoc: ByteLoc;
       defLine: number;
       namespaces: string[];
@@ -218,6 +215,13 @@ type CursorHit =
       methodName: string;
       originLoc: ByteLoc;
       namespaces: string[];
+    }
+  | {
+      kind: "render_view";
+      templateName: string;
+      isPartial: boolean;
+      allowPartialFallback: boolean;
+      originLoc: ByteLoc;
     };
 
 interface HitContext {
@@ -351,14 +355,21 @@ function findCursorHit(
       return;
     }
 
-    if (type === "ConstantWriteNode") {
+    if (
+      type === "ConstantWriteNode" ||
+      type === "ConstantOrWriteNode" ||
+      type === "ConstantAndWriteNode" ||
+      type === "ConstantOperatorWriteNode" ||
+      type === "ConstantTargetNode"
+    ) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const cw = node as any;
-      if (cw.nameLoc && locCoversOffset(cw.nameLoc, offset)) {
+      const nameLoc = cw.nameLoc ?? cw.location;
+      if (nameLoc && locCoversOffset(nameLoc, offset)) {
         bestHit = {
           kind: "constant",
           rawPath: String(cw.name ?? ""),
-          originLoc: cw.nameLoc,
+          originLoc: nameLoc,
           namespaces: ctx.namespaces,
         };
         return;
@@ -439,7 +450,7 @@ function findCursorHit(
 
       // Check Rails callback / association symbol arguments first
       if (call.receiver === null && typeof call.name === "string" && args.length > 0) {
-        if (RAILS_CALLBACK_METHODS.has(call.name)) {
+        if (RAILS_CALLBACK_DSL_METHODS.has(call.name)) {
           for (const arg of args) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const a = arg as any;
@@ -489,6 +500,51 @@ function findCursorHit(
             }
           }
         }
+
+        // `attr_reader` / `attr_writer` / `attr_accessor` / `scope` symbol definitions
+        if (
+          call.name === "attr_reader" ||
+          call.name === "attr_writer" ||
+          call.name === "attr_accessor" ||
+          call.name === "scope"
+        ) {
+          const targets = call.name === "scope" ? args.slice(0, 1) : args;
+          for (const arg of targets) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const a = arg as any;
+            if (
+              a?.constructor?.name === "SymbolNode" &&
+              locCoversOffset(a.location, offset)
+            ) {
+              const symVal = readSymbolOrString(a);
+              if (symVal) {
+                const defLine = mapper.byteRangeToLspRange(
+                  call.location.startOffset,
+                  call.location.length
+                ).start.line;
+                bestHit = {
+                  kind: "def_name",
+                  methodName: symVal,
+                  isSingleton: call.name === "scope",
+                  isDslDecl: true,
+                  defLine,
+                  originLoc: a.location,
+                  namespaces: ctx.namespaces,
+                };
+                return;
+              }
+            }
+          }
+        }
+
+        // Literal `render` view / partial jumps (`render :show`, `render "admin/orders/show"`, `render partial: "shared/header"`)
+        if (call.name === "render") {
+          const hitRender = extractRenderViewHit(call, args, offset);
+          if (hitRender) {
+            bestHit = hitRender;
+            return;
+          }
+        }
       }
 
       if (call.receiver && locCoversOffset(call.receiver.location, offset)) {
@@ -519,6 +575,36 @@ function findCursorHit(
       return;
     }
 
+    if (
+      type === "CallOrWriteNode" ||
+      type === "CallAndWriteNode" ||
+      type === "CallOperatorWriteNode"
+    ) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const call = node as any;
+      if (call.receiver && locCoversOffset(call.receiver.location, offset)) {
+        walk(call.receiver, ctx);
+        return;
+      }
+      if (call.value && locCoversOffset(call.value.location, offset)) {
+        walk(call.value, ctx);
+        return;
+      }
+      if (call.messageLoc && locCoversOffset(call.messageLoc, offset)) {
+        bestHit = {
+          kind: "method_call",
+          callNode: call,
+          methodName: String(call.readName ?? ""),
+          originLoc: call.messageLoc,
+          namespaces: ctx.namespaces,
+          inSingletonClass: ctx.inSingletonClass,
+          enclosingDef: ctx.enclosingDef,
+          enclosingContainerNode: ctx.enclosingContainerNode,
+        };
+      }
+      return;
+    }
+
     for (const child of node.compactChildNodes()) {
       if (child && locCoversOffset(child.location, offset)) {
         walk(child, ctx);
@@ -535,6 +621,163 @@ function findCursorHit(
   });
 
   return bestHit;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractRenderViewHit(call: any, args: readonly any[], offset: number): Extract<CursorHit, { kind: "render_view" }> | null {
+  const cursorOnRenderKw =
+    Boolean(call.messageLoc) && locCoversOffset(call.messageLoc, offset);
+
+  // 1. Keyword options: `render partial: "item"`, `render template: "orders/show"`, `render action: :show`
+  for (let i = args.length - 1; i >= 0; i--) {
+    const arg = args[i];
+    const type = arg?.constructor?.name;
+    if (type !== "KeywordHashNode" && type !== "HashNode") continue;
+    const elements = arg.elements;
+    if (!Array.isArray(elements)) continue;
+    for (const el of elements) {
+      if (el?.constructor?.name !== "AssocNode") continue;
+      const key = readSymbolOrString(el.key);
+      if (key !== "partial" && key !== "template" && key !== "action") continue;
+      const val = readSymbolOrString(el.value);
+      if (!val || !el.value?.location) continue;
+      if (locCoversOffset(el.value.location, offset) || cursorOnRenderKw) {
+        return {
+          kind: "render_view",
+          templateName: val,
+          isPartial: key === "partial",
+          allowPartialFallback: false,
+          originLoc: locCoversOffset(el.value.location, offset)
+            ? el.value.location
+            : call.messageLoc,
+        };
+      }
+    }
+  }
+
+  // 2. Positional literal: `render :show`, `render "show"`, `render "admin/orders/show"`, `render "item"`
+  const first = args[0];
+  const firstVal = readSymbolOrString(first);
+  if (firstVal && first?.location) {
+    if (locCoversOffset(first.location, offset) || cursorOnRenderKw) {
+      return {
+        kind: "render_view",
+        templateName: firstVal,
+        isPartial: false,
+        allowPartialFallback: true,
+        originLoc: locCoversOffset(first.location, offset)
+          ? first.location
+          : call.messageLoc,
+      };
+    }
+  }
+
+  return null;
+}
+
+function resolveSchemaColumnForClass(
+  classQName: string,
+  methodName: string,
+  projectRoot: string,
+  index: ProjectSymbolIndex
+): IndexedSymbol[] {
+  if (index.schemaTablesByName.size === 0 || !classQName) return [];
+
+  const cleanColName = methodName.replace(/[=?]$/, "");
+  if (!cleanColName) return [];
+
+  const candidateTables: string[] = [];
+  const visitedClasses = new Set<string>();
+  let currentClass: string | null = classQName;
+  let depth = 0;
+
+  while (currentClass && depth < MAX_HIERARCHY_DEPTH && !visitedClasses.has(currentClass)) {
+    depth++;
+    visitedClasses.add(currentClass);
+
+    const metas = index.classesByQualifiedName.get(currentClass) ?? [];
+    for (const meta of metas) {
+      if (meta.tableName && !candidateTables.includes(meta.tableName)) {
+        candidateTables.push(meta.tableName);
+      }
+    }
+    for (const candidate of modelTableNameCandidates(currentClass)) {
+      if (!candidateTables.includes(candidate)) {
+        candidateTables.push(candidate);
+      }
+    }
+
+    // Walk up superclass (supports STI subclasses like `AdminUser < User`)
+    let nextSuper: string | null = null;
+    const parentSegs = currentClass.split("::").slice(0, -1);
+    for (const meta of metas) {
+      if (!meta.superclass) continue;
+      if (
+        meta.superclass === "ApplicationRecord" ||
+        meta.superclass === "ActiveRecord::Base"
+      ) {
+        continue;
+      }
+      const resolvedSuper = resolveClassQualifiedName(
+        meta.superclass,
+        parentSegs,
+        index
+      );
+      if (resolvedSuper) {
+        nextSuper = resolvedSuper;
+        break;
+      }
+    }
+    currentClass = nextSuper;
+  }
+
+  for (const tableName of candidateTables) {
+    const table = index.getSchemaTable(tableName);
+    if (!table) continue;
+    const col = table.columns.find((c) => c.name === cleanColName);
+    if (!col) continue;
+
+    const schemaAbs = canonicalizePath(path.join(projectRoot, "db", "schema.rb"));
+    const range = {
+      start: { line: col.line, character: col.character },
+      end: { line: col.line, character: col.character + col.length },
+    };
+
+    const metaParts: string[] = [];
+    if (col.nullable === false) metaParts.push("null: false");
+    if (col.defaultValue !== undefined) {
+      metaParts.push(`default: ${col.defaultValue}`);
+    }
+    const constraintSuffix =
+      metaParts.length > 0 ? ` (${metaParts.join(", ")})` : "";
+    const signature = `${classQName}#${col.name} # => ${col.columnType}${constraintSuffix}`;
+
+    return [
+      {
+        name: col.name,
+        qualifiedName: `${classQName}#${col.name}`,
+        containerName: classQName,
+        kind: "attr",
+        visibility: "public",
+        signature,
+        filePath: schemaAbs,
+        relativePath: "db/schema.rb",
+        uri: filePathToUri(schemaAbs),
+        range,
+        selectionRange: range,
+        schemaColumnMeta: {
+          tableName: table.tableName,
+          columnType: col.columnType,
+          ...(col.nullable !== undefined ? { nullable: col.nullable } : {}),
+          ...(col.defaultValue !== undefined
+            ? { defaultValue: col.defaultValue }
+            : {}),
+        },
+      },
+    ];
+  }
+
+  return [];
 }
 
 function resolveConstantSymbols(
@@ -948,6 +1191,16 @@ function rankFallbackMatches(
   return deduped.slice(0, MAX_FALLBACK_RESULTS);
 }
 
+export interface ResolveSymbolOptions {
+  /**
+   * When `true` (default), controller actions (`def show`) and literal `render`
+   * calls resolve to matching `app/views/**` templates for Go-to-Definition and
+   * Hover. Set to `false` for Find All References / Rename so controller actions
+   * resolve to their Ruby method symbol instead of synthetic view targets.
+   */
+  includeViewTargets?: boolean;
+}
+
 /**
  * Resolves the symbol under `position` in `parsed` using `projectIndex`,
  * strictly scoped to the document's `projectRoot`.
@@ -957,8 +1210,10 @@ export function resolveSymbolAtPosition(
   filePath: string,
   projectRoot: string,
   position: Position,
-  projectIndex: ProjectSymbolIndex
+  projectIndex: ProjectSymbolIndex,
+  options: ResolveSymbolOptions = {}
 ): ResolutionResult | null {
+  const includeViewTargets = options.includeViewTargets ?? true;
   const offset = parsed.mapper.positionToByteOffsetStrict(position);
   if (offset === null) return null;
   const hit = findCursorHit(parsed.result.value, parsed.mapper, offset);
@@ -1034,15 +1289,41 @@ export function resolveSymbolAtPosition(
     return fallback.length > 0 ? { originRange, matches: fallback } : null;
   }
 
-  // 3. Cursor on a `def` name itself (enables Hover on definitions)
+  // 2d. Rails `render` view / partial literal jump
+  if (hit.kind === "render_view") {
+    if (!includeViewTargets) return null;
+    const viewMatches = resolveRenderCallViews(
+      projectRoot,
+      currentRelativePath,
+      hit.templateName,
+      hit.isPartial,
+      hit.allowPartialFallback
+    );
+    return viewMatches.length > 0 ? { originRange, matches: viewMatches } : null;
+  }
+
+  // 3. Cursor on a `def` name itself (controller action -> view jump, or Hover on definitions)
   if (hit.kind === "def_name") {
+    if (includeViewTargets && !hit.isSingleton && !hit.isDslDecl) {
+      const viewMatches = resolveControllerActionViews(
+        projectRoot,
+        currentRelativePath,
+        hit.methodName
+      );
+      if (viewMatches.length > 0) {
+        return { originRange, matches: viewMatches };
+      }
+    }
     const fileSymbols =
       projectIndex.byFile.get(normalizePathKey(canonicalFile)) ?? [];
     const exact = fileSymbols.filter(
       (s) =>
         s.name === hit.methodName &&
         s.range.start.line === hit.defLine &&
-        (s.kind === "method" || s.kind === "singleton_method")
+        (s.kind === "method" ||
+          s.kind === "singleton_method" ||
+          s.kind === "attr" ||
+          s.kind === "scope")
     );
     if (exact.length > 0) {
       return { originRange, matches: exact };
@@ -1160,6 +1441,18 @@ export function resolveSymbolAtPosition(
       if (hierarchyHits.length > 0) {
         return { originRange, matches: hierarchyHits };
       }
+
+      if (primaryMode === "instance") {
+        const schemaHits = resolveSchemaColumnForClass(
+          enclosingClass,
+          methodName,
+          projectRoot,
+          projectIndex
+        );
+        if (schemaHits.length > 0) {
+          return { originRange, matches: schemaHits };
+        }
+      }
     }
 
     // Check top-level methods if no class hit
@@ -1230,6 +1523,16 @@ export function resolveSymbolAtPosition(
       );
       if (inferredHits.length > 0) {
         return { originRange, matches: inferredHits };
+      }
+
+      const schemaHits = resolveSchemaColumnForClass(
+        targetQName,
+        methodName,
+        projectRoot,
+        projectIndex
+      );
+      if (schemaHits.length > 0) {
+        return { originRange, matches: schemaHits };
       }
     }
   }
