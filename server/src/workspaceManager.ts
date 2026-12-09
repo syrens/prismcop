@@ -9,14 +9,17 @@ import {
   type DocumentSymbol,
   FileChangeType,
   type Hover,
+  type Location,
   type LocationLink,
   type Position,
   type Range,
   TextEdit,
+  type WorkspaceEdit,
   type WorkspaceSymbol,
 } from "vscode-languageserver/node";
 import {
   canonicalizePath,
+  computeRelativePath,
   CONFIG_MARKER_FILES,
   DEFAULT_TARGET_RUBY_VERSION,
   findProjectRoot,
@@ -24,6 +27,7 @@ import {
   isPathInside,
   loadWorkspaceConfig,
   normalizePathKey,
+  normalizePosixPath,
   parseRubyVersion,
 } from "./config.js";
 import { LintEngine } from "./engine.js";
@@ -38,6 +42,8 @@ import {
   buildHover,
   searchWorkspaceSymbols,
 } from "./navigation/providers.js";
+import { findSymbolReferences } from "./navigation/references.js";
+import { prepareRenameSymbol, renameSymbol } from "./navigation/rename.js";
 import { resolveSymbolAtPosition } from "./navigation/resolver.js";
 import {
   type SymbolIndexSchedulerOptions,
@@ -756,7 +762,14 @@ export class WorkspaceManager {
     if (isVirtualUri(uri)) return;
     const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
-    if (!effectiveSettings.navigationEnabled || !workspaceRoot || excluded) {
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+      return;
+    }
+    const rel = normalizePosixPath(
+      computeRelativePath(workspaceRoot, filePath)
+    );
+    const isSchemaFile = rel === "db/schema.rb";
+    if (excluded && !isSchemaFile) {
       return;
     }
     this.symbolIndex.markFileOpen(filePath);
@@ -792,18 +805,22 @@ export class WorkspaceManager {
     const effectiveSettings = this.getSettings(uri);
     if (!effectiveSettings.navigationEnabled) return;
 
+    const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
+    const projectRoot = this.resolveWorkspaceRoot(filePath);
+    const rel = normalizePosixPath(computeRelativePath(projectRoot, filePath));
+    const isSchemaFile = rel === "db/schema.rb";
+
     if (
+      !isSchemaFile &&
       changeType !== FileChangeType.Deleted &&
       (isOpenDocument || this.symbolIndex.isFileOpen(filePath))
     ) {
       return;
     }
-    if (changeType === FileChangeType.Deleted && isOpenDocument) {
+    if (!isSchemaFile && changeType === FileChangeType.Deleted && isOpenDocument) {
       return;
     }
 
-    const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
-    const projectRoot = this.resolveWorkspaceRoot(filePath);
     const config = this.getConfig(
       projectRoot,
       enclosing,
@@ -839,16 +856,19 @@ export class WorkspaceManager {
 
     const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
     const projectRoot = this.resolveWorkspaceRoot(filePath);
+    const rel = normalizePosixPath(computeRelativePath(projectRoot, filePath));
+    const isSchemaFile = rel === "db/schema.rb";
 
     if (changeType === FileChangeType.Deleted) {
-      if (!isOpenDocument) {
+      if (isSchemaFile || !isOpenDocument) {
         this.symbolIndex.removeFile(projectRoot, filePath);
       }
       return;
     }
 
-    // Keep open editor buffers authoritative over external disk watcher events
-    if (isOpenDocument || this.symbolIndex.isFileOpen(filePath)) {
+    // Keep open editor buffers authoritative over external disk watcher events,
+    // except `db/schema.rb` which Rails migrations rewrite directly on disk.
+    if (!isSchemaFile && (isOpenDocument || this.symbolIndex.isFileOpen(filePath))) {
       return;
     }
 
@@ -861,7 +881,7 @@ export class WorkspaceManager {
       effectiveSettings.targetRailsVersion
     );
     await this.symbolIndex.indexFileFromDisk(projectRoot, filePath, config, {
-      skipIfOpen: true,
+      skipIfOpen: !isSchemaFile,
       skipIfUnchanged: false,
       indexTests: effectiveSettings.navigationIndexTests,
     });
@@ -919,7 +939,7 @@ export class WorkspaceManager {
   ): Promise<LocationLink[] | null> {
     if (isVirtualUri(uri) || !liveDoc) return null;
     this.symbolIndex.notifyUserActivity();
-    const { effectiveSettings, filePath, workspaceRoot, config } =
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
     if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
       return null;
@@ -937,7 +957,9 @@ export class WorkspaceManager {
       filePath,
       config.targetRubyVersion
     );
-    this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    if (!excluded) {
+      this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    }
 
     const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
     const resolved = resolveSymbolAtPosition(
@@ -964,7 +986,7 @@ export class WorkspaceManager {
   ): Promise<Hover | null> {
     if (isVirtualUri(uri) || !liveDoc) return null;
     this.symbolIndex.notifyUserActivity();
-    const { effectiveSettings, filePath, workspaceRoot, config } =
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
     if (
       !effectiveSettings.navigationEnabled ||
@@ -986,7 +1008,9 @@ export class WorkspaceManager {
       filePath,
       config.targetRubyVersion
     );
-    this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    if (!excluded) {
+      this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    }
 
     const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
     const resolved = resolveSymbolAtPosition(
@@ -998,13 +1022,163 @@ export class WorkspaceManager {
     );
     if (!resolved || resolved.matches.length === 0) return null;
 
+    const top = resolved.matches[0]!;
+    if (top.schemaColumnMeta || top.isViewTarget) {
+      return buildHover(resolved.originRange, resolved.matches);
+    }
+
     const topDoc = await this.loadHoverDocComment(
-      resolved.matches[0]!,
+      top,
       filePath,
       liveDoc.text,
       getOpenDocumentText
     );
     return buildHover(resolved.originRange, resolved.matches, topDoc);
+  }
+
+  /**
+   * Resolves LSP `textDocument/references` (`Location[]`) strictly scoped to
+   * the document's `projectRoot`.
+   */
+  async getReferences(
+    uri: string,
+    position: Position,
+    includeDeclaration: boolean,
+    liveDoc?: LiveDocumentSnapshot,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
+  ): Promise<Location[]> {
+    if (isVirtualUri(uri) || !liveDoc) return [];
+    this.symbolIndex.notifyUserActivity();
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
+      this.prepareDocumentContext(uri);
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+      return [];
+    }
+
+    await this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+      maxFiles: effectiveSettings.navigationMaxFiles,
+      indexTests: effectiveSettings.navigationIndexTests,
+      foreground: true,
+    });
+
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    if (!excluded) {
+      this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    }
+
+    const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
+    return findSymbolReferences(
+      parsed,
+      filePath,
+      workspaceRoot,
+      position,
+      projectIndex,
+      {
+        includeDeclaration,
+        getOpenDocumentText,
+        targetRubyVersion: config.targetRubyVersion,
+      }
+    );
+  }
+
+  /**
+   * Validates whether the identifier at `position` can be safely renamed
+   * (`textDocument/prepareRename`).
+   */
+  async prepareRename(
+    uri: string,
+    position: Position,
+    liveDoc?: LiveDocumentSnapshot
+  ): Promise<{ range: Range; placeholder: string } | null> {
+    if (isVirtualUri(uri) || !liveDoc) return null;
+    this.symbolIndex.notifyUserActivity();
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
+      this.prepareDocumentContext(uri);
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+      return null;
+    }
+
+    await this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+      maxFiles: effectiveSettings.navigationMaxFiles,
+      indexTests: effectiveSettings.navigationIndexTests,
+      foreground: true,
+    });
+
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    if (!excluded) {
+      this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    }
+
+    const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
+    const prepared = prepareRenameSymbol(
+      parsed,
+      filePath,
+      workspaceRoot,
+      position,
+      projectIndex
+    );
+    if (!prepared) return null;
+    return { range: prepared.range, placeholder: prepared.placeholder };
+  }
+
+  /**
+   * Executes a safe LSP `textDocument/rename` returning a `WorkspaceEdit`
+   * scoped strictly inside `projectRoot`.
+   */
+  async rename(
+    uri: string,
+    position: Position,
+    newName: string,
+    liveDoc?: LiveDocumentSnapshot,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
+  ): Promise<WorkspaceEdit | null> {
+    if (isVirtualUri(uri) || !liveDoc) return null;
+    this.symbolIndex.notifyUserActivity();
+    const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
+      this.prepareDocumentContext(uri);
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+      return null;
+    }
+
+    await this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+      maxFiles: effectiveSettings.navigationMaxFiles,
+      indexTests: effectiveSettings.navigationIndexTests,
+      foreground: true,
+    });
+
+    const parsed = await this.getOrParseDocument(
+      uri,
+      liveDoc,
+      filePath,
+      config.targetRubyVersion
+    );
+    if (!excluded) {
+      this.symbolIndex.indexParsedDocument(workspaceRoot, filePath, parsed);
+    }
+
+    const projectIndex = this.symbolIndex.getProjectIndex(workspaceRoot);
+    return renameSymbol(
+      parsed,
+      filePath,
+      workspaceRoot,
+      position,
+      newName,
+      projectIndex,
+      {
+        getOpenDocumentText,
+        targetRubyVersion: config.targetRubyVersion,
+      }
+    );
   }
 
   /**

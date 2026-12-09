@@ -15,6 +15,7 @@ import { emptyEnsureRule } from "./lint/emptyEnsure.js";
 import { floatComparisonRule } from "./lint/floatComparison.js";
 import { predicateReturnRule } from "./lint/predicateReturn.js";
 import { rescueExceptionRule } from "./lint/rescueException.js";
+import { shadowingOuterLocalVariableRule } from "./lint/shadowingOuterLocalVariable.js";
 import { suppressedExceptionRule } from "./lint/suppressedException.js";
 import { unreachableCodeRule } from "./lint/unreachableCode.js";
 import { unusedBlockArgumentRule } from "./lint/unusedBlockArgument.js";
@@ -25,10 +26,12 @@ import { voidRule } from "./lint/void.js";
 import { railsBlankRule } from "./rails/blank.js";
 import { enumHashRule } from "./rails/enumHash.js";
 import { environmentVariableAccessRule } from "./rails/environmentVariableAccess.js";
+import { findByRule } from "./rails/findBy.js";
 import { findEachRule } from "./rails/findEach.js";
 import { hasManyOrHasOneDependentRule } from "./rails/hasManyOrHasOneDependent.js";
 import { httpPositionalArgumentsRule } from "./rails/httpPositionalArguments.js";
 import { httpStatusRule } from "./rails/httpStatus.js";
+import { negateIncludeRule } from "./rails/negateInclude.js";
 import { outputRule } from "./rails/output.js";
 import { outputSafetyRule } from "./rails/outputSafety.js";
 import { permitAllParametersRule } from "./rails/permitAllParameters.js";
@@ -88,6 +91,7 @@ export const LINT_RULES: readonly LintRule[] = [
   floatComparisonRule,
   predicateReturnRule,
   rescueExceptionRule,
+  shadowingOuterLocalVariableRule,
   suppressedExceptionRule,
   unreachableCodeRule,
   unusedMethodArgumentRule,
@@ -100,7 +104,9 @@ export const RAILS_RULES: readonly LintRule[] = [
   outputRule,
   outputSafetyRule,
   permitAllParametersRule,
+  findByRule,
   findEachRule,
+  negateIncludeRule,
   pluckRule,
   whereExistsRule,
   httpPositionalArgumentsRule,

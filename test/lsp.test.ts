@@ -19,9 +19,15 @@ import {
   type HoverParams,
   type InitializeParams,
   type InitializeResult,
+  type Location,
   type LocationLink,
+  type PrepareRenameParams,
+  type Range,
+  type ReferenceParams,
+  type RenameParams,
   TextDocumentEdit,
   type TextDocuments,
+  type WorkspaceEdit,
   type WorkspaceSymbol,
   type WorkspaceSymbolParams,
 } from "vscode-languageserver/node";
@@ -471,6 +477,15 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
       | ((p: DefinitionParams) => Promise<LocationLink[] | null>)
       | undefined;
     let hoverHandler: ((p: HoverParams) => Promise<Hover | null>) | undefined;
+    let referencesHandler:
+      | ((p: ReferenceParams) => Promise<Location[]>)
+      | undefined;
+    let prepareRenameHandler:
+      | ((p: PrepareRenameParams) => Promise<{ range: Range; placeholder: string } | null>)
+      | undefined;
+    let renameHandler:
+      | ((p: RenameParams) => Promise<WorkspaceEdit | null>)
+      | undefined;
     let wsSymbolHandler:
       | ((p: WorkspaceSymbolParams) => Promise<WorkspaceSymbol[]>)
       | undefined;
@@ -504,6 +519,21 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
       },
       onHover: (cb: (p: HoverParams) => Promise<Hover | null>) => {
         hoverHandler = cb;
+      },
+      onReferences: (cb: (p: ReferenceParams) => Promise<Location[]>) => {
+        referencesHandler = cb;
+      },
+      onPrepareRename: (
+        cb: (
+          p: PrepareRenameParams
+        ) => Promise<{ range: Range; placeholder: string } | null>
+      ) => {
+        prepareRenameHandler = cb;
+      },
+      onRenameRequest: (
+        cb: (p: RenameParams) => Promise<WorkspaceEdit | null>
+      ) => {
+        renameHandler = cb;
       },
       onWorkspaceSymbol: (
         cb: (p: WorkspaceSymbolParams) => Promise<WorkspaceSymbol[]>
@@ -544,6 +574,10 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
     });
     expect(initResult.capabilities.definitionProvider).toBe(true);
     expect(initResult.capabilities.hoverProvider).toBe(true);
+    expect(initResult.capabilities.referencesProvider).toBe(true);
+    expect(initResult.capabilities.renameProvider).toEqual({
+      prepareProvider: true,
+    });
     expect(initResult.capabilities.workspaceSymbolProvider).toBe(true);
     expect(workspaceManager.getSymbolIndexManager().getStoragePath()).toBe(
       storageDir
@@ -609,6 +643,34 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
     // workspace/symbol
     const symbols = await wsSymbolHandler!({ query: "OrderSync" });
     expect(symbols.some((s) => s.name === "OrderSyncService")).toBe(true);
+
+    // textDocument/references on `OrderSyncService` (line 0, char 4) -> declaration + caller usage
+    const refs = await referencesHandler!({
+      textDocument: { uri: callerUri },
+      position: { line: 0, character: 4 },
+      context: { includeDeclaration: true },
+    });
+    expect(refs).toHaveLength(2);
+    expect(refs.some((r) => r.uri === serviceUri)).toBe(true);
+    expect(refs.some((r) => r.uri === callerUri)).toBe(true);
+
+    // textDocument/prepareRename & textDocument/rename on unambiguous `OrderSyncService`
+    const prep = await prepareRenameHandler!({
+      textDocument: { uri: callerUri },
+      position: { line: 0, character: 4 },
+    });
+    expect(prep?.placeholder).toBe("OrderSyncService");
+
+    const edit = await renameHandler!({
+      textDocument: { uri: callerUri },
+      position: { line: 0, character: 4 },
+      newName: "FulfillmentSyncService",
+    });
+    expect(edit?.changes?.[serviceUri]).toHaveLength(1);
+    expect(edit?.changes?.[callerUri]).toHaveLength(1);
+    expect(edit?.changes?.[callerUri]![0]!.newText).toBe(
+      "FulfillmentSyncService"
+    );
 
     // prismcop/rebuildIndex custom request clears disk cache and rebuilds
     const rebuildHandler = customRequests.get("prismcop/rebuildIndex");

@@ -1852,6 +1852,7 @@ describe("v0.3.2 Featherweight Persistent Indexer & Low-Spec Scheduler", () => {
             size: 10,
             symbols: [{ ...baseSymbol, kind: "bogus_kind" }],
             classes: [],
+            refs: [],
           },
         },
       }),
@@ -1873,6 +1874,7 @@ describe("v0.3.2 Featherweight Persistent Indexer & Low-Spec Scheduler", () => {
             size: 10,
             symbols: [{ ...baseSymbol, visibility: "secret" }],
             classes: [],
+            refs: [],
           },
         },
       }),
@@ -1893,6 +1895,7 @@ describe("v0.3.2 Featherweight Persistent Indexer & Low-Spec Scheduler", () => {
             size: 10,
             symbols: [{ ...baseSymbol, mixins: ["Auditable", 123] }],
             classes: [],
+            refs: [],
           },
         },
       }),
@@ -1949,16 +1952,17 @@ describe("v0.3.2 Featherweight Persistent Indexer & Low-Spec Scheduler", () => {
             prepends: [],
           },
         ],
+        refs: [],
       },
     });
     expect(savedWin).toBe(true);
     const hydratedWin = await loadProjectSnapshot(winStorage, winRoot);
     expect(hydratedWin).not.toBeNull();
-    expect(hydratedWin).toHaveLength(1);
-    expect(hydratedWin![0]!.symbols[0]!.uri).toBe(
+    expect(hydratedWin!.files).toHaveLength(1);
+    expect(hydratedWin!.files[0]!.symbols[0]!.uri).toBe(
       "file:///C:/windows/project1/app/models/order.rb"
     );
-    expect(hydratedWin![0]!.relativePath).toBe("app/models/order.rb");
+    expect(hydratedWin!.files[0]!.relativePath).toBe("app/models/order.rb");
 
     // 6. M6c: Unwritable storagePath (existing regular file) falls back cleanly to in-memory indexing
     const blockingFileDir = createTempTree({ "not_a_dir": "occupied" });
