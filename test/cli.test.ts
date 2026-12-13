@@ -92,7 +92,7 @@ describe("PrismCop CLI (cli/src/index.ts)", () => {
     expect(plain.code).toBe(1);
     expect(plain.stdout).toContain("Inspecting 2 files");
     expect(plain.stdout).toContain(
-      "app/models/user.rb:3:7: W: [Correctable] Performance/Detect: Use `detect` instead of `select.first`."
+      "app/models/user.rb:3:7: W: [Correctable] Performance/Detect: Use `detect` instead of `select.first` to stop iterating on the first match."
     );
     expect(plain.stdout).toContain("users.select(&:active?).first");
     expect(plain.stdout).toContain("      ^^^^^^^^^^^^^^^^^^^^^^^");
@@ -160,7 +160,7 @@ describe("PrismCop CLI (cli/src/index.ts)", () => {
     });
     expect(ghAuto.code).toBe(1);
     expect(ghAuto.stdout).toContain(
-      "::warning file=app/models/user.rb,line=3,col=7,title=Performance/Detect::Use `detect` instead of `select.first`."
+      "::warning file=app/models/user.rb,line=3,col=7,title=Performance/Detect::Use `detect` instead of `select.first` to stop iterating on the first match."
     );
 
     const textOverride = await invokeCli(["-f", "text", "."], {

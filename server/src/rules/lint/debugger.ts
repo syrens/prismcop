@@ -186,7 +186,7 @@ export const debuggerRule: LintRule = {
     const text = ctx.nodeText(node);
     ctx.report({
       code: this.code,
-      message: `Remove debugger entry point \`${text}\`.`,
+      message: `Debugger call \`${text}\` — remove debug breakpoints before committing.`,
       severity: this.defaultSeverity,
       startOffset: node.location.startOffset,
       length: node.location.length,

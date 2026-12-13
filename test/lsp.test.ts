@@ -630,9 +630,9 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
       textDocument: { uri: callerUri },
       position: { line: 0, character: 18 },
     });
-    expect((liveHover!.contents as { value: string }).value).toContain(
-      "Live unsaved hover doc."
-    );
+    const liveHoverMd = (liveHover!.contents as { value: string }).value;
+    expect(liveHoverMd).toContain("Live unsaved hover doc.");
+    expect(liveHoverMd).toContain("· *PrismCop*");
     openDocs.delete(serviceUri);
 
     // Disk snapshot persists cleanly under globalStorageUri/index/<hash>.json

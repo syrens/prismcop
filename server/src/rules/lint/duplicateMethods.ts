@@ -100,7 +100,7 @@ export const duplicateMethodsRule: LintRule = {
           : def.displayName;
         ctx.report({
           code: this.code,
-          message: `Method \`${label}\` is defined multiple times in the same scope.`,
+          message: `Method \`${label}\` is defined multiple times in the same scope — remove or rename the duplicate definition.`,
           severity: this.defaultSeverity,
           startOffset: def.startOffset,
           length: def.length,

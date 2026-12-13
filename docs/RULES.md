@@ -22,7 +22,7 @@ PrismCop ships **62 RuboCop-compatible cops across 11 departments** (61 AST/layo
 
 ---
 
-## Included Rules (`v0.3.3` — 62 Total Cops across 11 Departments: 61 Rules + `Lint/Syntax`)
+## Included Rules (`v0.3.4` — 62 Total Cops across 11 Departments: 61 Rules + `Lint/Syntax`)
 
 ### `SyntaxCompat/*` — Multi-Ruby Compatibility Guards (6)
 

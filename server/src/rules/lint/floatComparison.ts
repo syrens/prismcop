@@ -17,7 +17,7 @@ export const floatComparisonRule: LintRule = {
 
     ctx.report({
       code: this.code,
-      message: `Avoid exact \`${node.name}\` comparison with floating-point literals due to precision issues.`,
+      message: `Exact float comparison with \`${node.name}\` — compare within a tolerance using \`(a - b).abs < Float::EPSILON\` or \`.round\`.`,
       severity: this.defaultSeverity,
       startOffset: node.location.startOffset,
       length: node.location.length,

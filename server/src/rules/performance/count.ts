@@ -32,7 +32,7 @@ export const performanceCountRule: LintRule = {
 
     ctx.report({
       code: this.code,
-      message: `Use \`count\` instead of \`${inner.name}.${node.name}\`.`,
+      message: `Use \`count\` instead of \`${inner.name}.${node.name}\` to avoid allocating an intermediate array.`,
       severity: this.defaultSeverity,
       startOffset,
       length: outerEnd - startOffset,

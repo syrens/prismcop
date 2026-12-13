@@ -35,7 +35,9 @@ export const performanceDetectRule: LintRule = {
 
     ctx.report({
       code: this.code,
-      message: `Use \`${replacementMethod}\` instead of \`${inner.name}.${node.name}\`.`,
+      message: isFirst
+        ? `Use \`${replacementMethod}\` instead of \`${inner.name}.${node.name}\` to stop iterating on the first match.`
+        : `Use \`${replacementMethod}\` instead of \`${inner.name}.${node.name}\` to stop iterating on the last match without allocating an intermediate array.`,
       severity: this.defaultSeverity,
       startOffset,
       length: outerEnd - startOffset,

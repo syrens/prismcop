@@ -6,11 +6,22 @@ import {
   SymbolKind,
   type WorkspaceSymbol,
 } from "vscode-languageserver/node";
+import { normalizePathKey, normalizePosixPath } from "../config.js";
 import type { ProjectSymbolIndex } from "./symbolIndex.js";
 import type { IndexedSymbol, IndexedSymbolKind } from "./types.js";
 
 const MAX_HOVER_DEFINITIONS = 5;
 const MAX_WORKSPACE_SYMBOLS = 100;
+
+const YARD_BLOCK_TAG_RE =
+  /^@(param|option|return|raise|author|example|note|deprecated|see)\b(.*)$/;
+
+export interface BuildHoverOptions {
+  /** Lazily extracted dedented source preview for undocumented single targets. */
+  snippet?: string;
+  /** Canonical path of the currently hovered file (used to rank multi-definition matches). */
+  currentFilePath?: string;
+}
 
 function kindDisplayLabel(kind: IndexedSymbolKind): string {
   switch (kind) {
@@ -113,6 +124,165 @@ export function sanitizeDocMarkdown(doc: string): string {
 }
 
 /**
+ * Formats YARD/RDoc block tags (`@param`, `@option`, `@return`, `@raise`,
+ * `@author`, `@example`, `@note`, `@deprecated`, `@see`) onto clean separate
+ * lines with bolded tag labels while leaving fenced code blocks untouched.
+ */
+export function formatDocMarkdown(doc: string): string {
+  const lines = doc.split(/\r?\n/);
+  const out: string[] = [];
+  let openFenceChar: "`" | "~" | null = null;
+  let openFenceLen = 0;
+  let prevWasTag = false;
+
+  for (const rawLine of lines) {
+    const fenceMatch = rawLine.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const run = fenceMatch[1]!;
+      const ch = run[0] as "`" | "~";
+      const rest = fenceMatch[2] ?? "";
+      if (openFenceChar === null) {
+        if (!(ch === "`" && rest.includes("`"))) {
+          openFenceChar = ch;
+          openFenceLen = run.length;
+        }
+      } else if (
+        ch === openFenceChar &&
+        run.length >= openFenceLen &&
+        rest.trim().length === 0
+      ) {
+        openFenceChar = null;
+        openFenceLen = 0;
+      }
+      out.push(rawLine);
+      prevWasTag = false;
+      continue;
+    }
+
+    if (openFenceChar !== null) {
+      out.push(rawLine);
+      continue;
+    }
+
+    const trimmed = rawLine.trim();
+    const tagMatch = trimmed.match(YARD_BLOCK_TAG_RE);
+    if (tagMatch) {
+      const tagName = tagMatch[1]!;
+      const rest = (tagMatch[2] ?? "").trim();
+      let formattedRest = rest;
+
+      if ((tagName === "param" || tagName === "option") && rest.length > 0) {
+        // Match `@param user [User] desc` or `@param [User] user desc`
+        const nameFirst = rest.match(/^([a-zA-Z_][a-zA-Z0-9_?!]*)(.*)$/);
+        const typeFirst = rest.match(/^(\[[^\]]+\])\s+([a-zA-Z_][a-zA-Z0-9_?!]*)(.*)$/);
+        if (nameFirst) {
+          formattedRest = `\`${nameFirst[1]}\`${nameFirst[2]}`;
+        } else if (typeFirst) {
+          formattedRest = `${typeFirst[1]} \`${typeFirst[2]}\`${typeFirst[3]}`;
+        }
+      }
+
+      const formattedTag =
+        formattedRest.length > 0
+          ? `**@${tagName}** ${formattedRest}`
+          : `**@${tagName}**`;
+
+      // Separate tag section from preceding prose with a blank line; separate
+      // consecutive tags with Markdown hard breaks so tags never merge.
+      if (out.length > 0) {
+        if (prevWasTag) {
+          out[out.length - 1] = `${out[out.length - 1]}  `;
+        } else if (out[out.length - 1]!.trim().length > 0) {
+          out.push("");
+        }
+      }
+      out.push(formattedTag);
+      prevWasTag = true;
+      continue;
+    }
+
+    if (prevWasTag && trimmed.length > 0) {
+      out.push("");
+    }
+    out.push(rawLine);
+    prevWasTag = false;
+  }
+
+  return out.join("\n");
+}
+
+function hoverMatchPriorityTier(
+  sym: IndexedSymbol,
+  currentFileKey: string | null
+): number {
+  if (currentFileKey && normalizePathKey(sym.filePath) === currentFileKey) {
+    return 0;
+  }
+  const rel = normalizePosixPath(sym.relativePath).replace(/^\.\//, "");
+  if (rel.startsWith("app/models/")) return 1;
+  if (rel.startsWith("app/presenters/")) return 2;
+  if (rel.startsWith("app/services/")) return 3;
+  if (rel.startsWith("app/controllers/")) return 4;
+  if (rel.startsWith("lib/")) return 5;
+  return 6;
+}
+
+function rankHoverMatches(
+  matches: readonly IndexedSymbol[],
+  currentFilePath?: string
+): IndexedSymbol[] {
+  const currentFileKey = currentFilePath
+    ? normalizePathKey(currentFilePath)
+    : null;
+  return matches
+    .map((sym, idx) => ({
+      sym,
+      tier: hoverMatchPriorityTier(sym, currentFileKey),
+      idx,
+    }))
+    .sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : a.idx - b.idx))
+    .map((item) => item.sym);
+}
+
+function formatCodeSpan(text: string): string {
+  let maxBackticks = 0;
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > maxBackticks) {
+      maxBackticks = match[0].length;
+    }
+  }
+  const fence = "`".repeat(maxBackticks + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+function formatMultiMatchBullet(sym: IndexedSymbol): string {
+  const line = sym.range.start.line + 1;
+  const qualSpan = formatCodeSpan(sym.qualifiedName);
+  const escapedRel = escapeMarkdownLinkLabel(`${sym.relativePath}:${line}`);
+  const safeUri = encodeMarkdownLinkUri(sym.uri);
+  return `- [${qualSpan}](${safeUri}#L${line}) — ${escapedRel}`;
+}
+
+function formatMultiMatchHeader(
+  top: IndexedSymbol,
+  totalCount: number
+): string {
+  if (
+    top.kind === "class" ||
+    top.kind === "module" ||
+    top.kind === "constant"
+  ) {
+    return formatRubyCodeFence(`${top.name} (${totalCount} definitions)`);
+  }
+  const prefix =
+    top.kind === "singleton_method" || top.kind === "scope" ? "." : "#";
+  return formatRubyCodeFence(
+    `${prefix}${top.name} (${totalCount} definitions — receiver type unknown)`
+  );
+}
+
+/**
  * Formats a clickable markdown link `[relative/path.rb:14](file:///...#L14)`
  * pointing directly to the 1-based line of `sym`.
  */
@@ -122,6 +292,9 @@ export function formatDefinitionLink(sym: IndexedSymbol): string {
   const safeUri = encodeMarkdownLinkUri(sym.uri);
   return `[${escapedLabel}](${safeUri}#L${line})`;
 }
+
+const SINGLE_HOVER_ACTIONS =
+  "`F12` Definition · `Shift+F12` References · *PrismCop*";
 
 /**
  * Builds LSP `LocationLink[]` for `textDocument/definition`.
@@ -140,13 +313,15 @@ export function buildDefinitionLinks(
 }
 
 /**
- * Builds an LSP Markdown `Hover` popover with signature, namespace, lazily loaded
- * doc comment, and clickable `file:///...#L<line>` definition link(s).
+ * Builds an LSP Markdown `Hover` popover with signature, namespace, visibility
+ * badge, lazily loaded YARD doc comments or source preview, clickable
+ * `file:///...#L<line>` links, and universal `PrismCop` attribution footer.
  */
 export function buildHover(
   originRange: Range,
   matches: readonly IndexedSymbol[],
-  doc?: string
+  doc?: string,
+  options: BuildHoverOptions = {}
 ): Hover | null {
   if (matches.length === 0) return null;
 
@@ -156,7 +331,10 @@ export function buildHover(
   if (top.schemaColumnMeta) {
     sections.push(formatRubyCodeFence(top.signature));
     sections.push(`_Database Column_ on \`${top.schemaColumnMeta.tableName}\``);
-    sections.push(`Defined in ${formatDefinitionLink(top)}`);
+    sections.push("---");
+    sections.push(
+      `Defined in ${formatDefinitionLink(top)} · ${SINGLE_HOVER_ACTIONS}`
+    );
     return {
       range: originRange,
       contents: {
@@ -171,11 +349,25 @@ export function buildHover(
     const kindLabel = isPartial ? "Rails Partial" : "Rails View";
     sections.push(`_${kindLabel}_`);
     if (matches.length === 1) {
-      sections.push(`Template: ${formatDefinitionLink(top)}`);
+      sections.push("---");
+      sections.push(
+        `Template: ${formatDefinitionLink(top)} · ${SINGLE_HOVER_ACTIONS}`
+      );
     } else {
       const shown = matches.slice(0, MAX_HOVER_DEFINITIONS);
       const linkLines = shown.map((sym) => `- ${formatDefinitionLink(sym)}`);
       sections.push(`**Templates:**\n${linkLines.join("\n")}`);
+      sections.push("---");
+      if (matches.length > MAX_HOVER_DEFINITIONS) {
+        const remaining = matches.length - MAX_HOVER_DEFINITIONS;
+        sections.push(
+          `*+${remaining} more — press \`F12\` to peek all or \`Shift+F12\` for references · PrismCop*`
+        );
+      } else {
+        sections.push(
+          `*Press \`F12\` to peek all or \`Shift+F12\` for references · PrismCop*`
+        );
+      }
     }
     return {
       range: originRange,
@@ -186,36 +378,65 @@ export function buildHover(
     };
   }
 
+  // Multi-definition disambiguation (> 1 matches)
+  if (matches.length > 1) {
+    const ranked = rankHoverMatches(matches, options.currentFilePath);
+    const primary = ranked[0]!;
+    sections.push(formatMultiMatchHeader(primary, ranked.length));
+
+    const shown = ranked.slice(0, MAX_HOVER_DEFINITIONS);
+    const bulletLines = shown.map((sym) => formatMultiMatchBullet(sym));
+    sections.push(bulletLines.join("\n"));
+    sections.push("---");
+
+    if (ranked.length > MAX_HOVER_DEFINITIONS) {
+      const remaining = ranked.length - MAX_HOVER_DEFINITIONS;
+      sections.push(
+        `*+${remaining} more — press \`F12\` to peek all or \`Shift+F12\` for references · PrismCop*`
+      );
+    } else {
+      sections.push(
+        `*Press \`F12\` to peek all or \`Shift+F12\` for references · PrismCop*`
+      );
+    }
+
+    return {
+      range: originRange,
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: sections.join("\n\n"),
+      },
+    };
+  }
+
+  // Single-definition symbol hover
   sections.push(formatRubyCodeFence(top.signature));
 
   const label = kindDisplayLabel(top.kind);
-  const visibilityNote =
-    top.visibility !== "public" ? ` (${top.visibility})` : "";
+  const visibilityBadge =
+    top.visibility !== "public" ? ` (\`${top.visibility}\`)` : "";
   if (top.containerName) {
-    sections.push(`_${label}${visibilityNote}_ in \`${top.containerName}\``);
+    sections.push(`_${label}_${visibilityBadge} in \`${top.containerName}\``);
   } else {
-    sections.push(`_${label}${visibilityNote}_`);
+    sections.push(`_${label}_${visibilityBadge}`);
   }
 
   if (doc && doc.trim().length > 0) {
-    sections.push(sanitizeDocMarkdown(doc));
+    sections.push("---");
+    sections.push(sanitizeDocMarkdown(formatDocMarkdown(doc)));
+  } else if (
+    options.snippet &&
+    options.snippet.trim().length > 0 &&
+    options.snippet.trim() !== top.signature.trim()
+  ) {
+    sections.push("---");
+    sections.push(formatRubyCodeFence(options.snippet));
   }
 
-  if (matches.length === 1) {
-    sections.push(`Defined in ${formatDefinitionLink(top)}`);
-  } else {
-    const shown = matches.slice(0, MAX_HOVER_DEFINITIONS);
-    const linkLines = shown.map(
-      (sym) => `- ${formatDefinitionLink(sym)} — \`${sym.qualifiedName}\``
-    );
-    if (matches.length > MAX_HOVER_DEFINITIONS) {
-      const remaining = matches.length - MAX_HOVER_DEFINITIONS;
-      linkLines.push(
-        `- _…and ${remaining} more (use F12 / Cmd+Click to peek all)_`
-      );
-    }
-    sections.push(`**Definitions:**\n${linkLines.join("\n")}`);
-  }
+  sections.push("---");
+  sections.push(
+    `Defined in ${formatDefinitionLink(top)} · ${SINGLE_HOVER_ACTIONS}`
+  );
 
   return {
     range: originRange,
