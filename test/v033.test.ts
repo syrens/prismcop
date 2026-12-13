@@ -475,7 +475,9 @@ describe("v0.3.3 Section 4: Rails db/schema.rb Column Awareness & schemaVersion 
     const md = (emailHover!.contents as { value: string }).value;
     expect(md).toContain("```ruby\nUser#email # => string (null: false)\n```");
     expect(md).toContain("_Database Column_ on `users`");
-    expect(md).toContain(`Defined in [db/schema.rb:3](${schemaUri}#L3)`);
+    expect(md).toContain(
+      `Defined in [db/schema.rb:3](${schemaUri}#L3) · \`F12\` Definition · \`Shift+F12\` References · *PrismCop*`
+    );
 
     // 2. `user.created_at` -> resolves `t.timestamps` on line 4
     const tsDef = await mgr1.getDefinition(
@@ -611,9 +613,9 @@ describe("v0.3.3 Section 5: Rails Controller -> View & Partial Navigation", () =
       { line: 1, character: 7 },
       { version: 1, text: ordersCtrlText }
     );
-    expect((showHover!.contents as { value: string }).value).toContain(
-      "[app/views/orders/show.html.erb:1]"
-    );
+    const showHoverMd = (showHover!.contents as { value: string }).value;
+    expect(showHoverMd).toContain("[app/views/orders/show.html.erb:1]");
+    expect(showHoverMd).toContain("*PrismCop*");
 
     // 2. `render partial: "shared/header"` -> `app/views/shared/_header.html.erb`
     const partialDef = await mgr.getDefinition(

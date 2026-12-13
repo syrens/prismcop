@@ -8,7 +8,7 @@
 
 - **Zero Host Dependencies:** Runs 100% in Node.js via `@ruby/prism` WASM—ideal for Docker-only workflows, Windows, and low-spec machines.
 - **RuboCop-Compatible Linting & Auto-Fix:** 62 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + `inherit_from`, safe/unsafe quick-fixes, `Format Document`, and live Status Bar counts.
-- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `db/schema.rb` columns and Rails views/partials), Hover with clickable links & lazy docs, Find All References (`Shift + F12`), Safe Rename (`F2`), Workspace Symbols (`Cmd + T`), and Outline.
+- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `db/schema.rb` columns and Rails views/partials), rich Hover popovers (YARD tags, lazy source body previews, visibility badges, and clickable links), Find All References (`Shift + F12`), Safe Rename (`F2`), Workspace Symbols (`Cmd + T`), and Outline.
 - **Featherweight & Fast:** Persistent disk cache (`<150ms` warm boot), `stat`-only incremental reconciliation, time-sliced CPU scheduling, and `*_spec.rb` skipped in background scans by default.
 - **Multi-Ruby (`2.1.5`–`4.0+`) & Multi-Rails (`3.2`–`8.x`):** Automatic per-project version and root discovery—even across multiple apps open in a single window.
 - **Built-In Mentorship:** Clickable cop codes open concise Bad-vs-Good guides under [`docs/cops/`](docs/cops/).

@@ -36,7 +36,10 @@ import {
   FixerStore,
   selectNonOverlappingFixes,
 } from "./fixer.js";
-import { extractLeadingDocComment } from "./navigation/extractor.js";
+import {
+  extractLeadingDocComment,
+  extractSourcePreview,
+} from "./navigation/extractor.js";
 import {
   buildDefinitionLinks,
   buildHover,
@@ -887,7 +890,7 @@ export class WorkspaceManager {
     });
   }
 
-  private async loadHoverDocComment(
+  private async readHoverTargetSource(
     target: IndexedSymbol,
     activeFilePath: string,
     activeLiveText: string,
@@ -897,13 +900,13 @@ export class WorkspaceManager {
 
     // 1. Active hovered file
     if (targetKey === normalizePathKey(activeFilePath)) {
-      return extractLeadingDocComment(activeLiveText, target.range.start.line);
+      return activeLiveText;
     }
 
     // 2. Any other open LSP TextDocument buffer (URI + normalized path fallback for Windows %3A)
     const openBufText = getOpenDocumentText?.(target.uri, target.filePath);
     if (typeof openBufText === "string") {
-      return extractLeadingDocComment(openBufText, target.range.start.line);
+      return openBufText;
     }
 
     // 3. Cached open parsed document buffer (e.g., direct WorkspaceManager tests)
@@ -912,20 +915,52 @@ export class WorkspaceManager {
         !isVirtualUri(docUri) &&
         normalizePathKey(uriToFilePath(docUri)) === targetKey
       ) {
-        return extractLeadingDocComment(
-          entry.parsed.source,
-          target.range.start.line
-        );
+        return entry.parsed.source;
       }
     }
 
     // 4. Lazy single-file disk read on hover
     try {
-      const diskText = await readFile(target.filePath, "utf8");
-      return extractLeadingDocComment(diskText, target.range.start.line);
+      return await readFile(target.filePath, "utf8");
     } catch {
       return undefined;
     }
+  }
+
+  private async loadHoverContext(
+    target: IndexedSymbol,
+    activeFilePath: string,
+    activeLiveText: string,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
+  ): Promise<{ doc?: string; snippet?: string }> {
+    const sourceText = await this.readHoverTargetSource(
+      target,
+      activeFilePath,
+      activeLiveText,
+      getOpenDocumentText
+    );
+    if (typeof sourceText !== "string") {
+      return {};
+    }
+
+    const doc = extractLeadingDocComment(sourceText, target.range.start.line);
+    if (doc) {
+      return { doc };
+    }
+
+    if (
+      target.kind === "method" ||
+      target.kind === "singleton_method" ||
+      target.kind === "scope" ||
+      target.kind === "attr"
+    ) {
+      const snippet = extractSourcePreview(sourceText, target.range);
+      if (snippet) {
+        return { snippet };
+      }
+    }
+
+    return {};
   }
 
   /**
@@ -1024,16 +1059,27 @@ export class WorkspaceManager {
 
     const top = resolved.matches[0]!;
     if (top.schemaColumnMeta || top.isViewTarget) {
-      return buildHover(resolved.originRange, resolved.matches);
+      return buildHover(resolved.originRange, resolved.matches, undefined, {
+        currentFilePath: filePath,
+      });
     }
 
-    const topDoc = await this.loadHoverDocComment(
+    if (resolved.matches.length > 1) {
+      return buildHover(resolved.originRange, resolved.matches, undefined, {
+        currentFilePath: filePath,
+      });
+    }
+
+    const { doc: topDoc, snippet } = await this.loadHoverContext(
       top,
       filePath,
       liveDoc.text,
       getOpenDocumentText
     );
-    return buildHover(resolved.originRange, resolved.matches, topDoc);
+    return buildHover(resolved.originRange, resolved.matches, topDoc, {
+      snippet,
+      currentFilePath: filePath,
+    });
   }
 
   /**

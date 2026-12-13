@@ -43,7 +43,7 @@ export const duplicateHashKeyRule: LintRule = {
         const keyText = ctx.nodeText({ location: element.key.location });
         ctx.report({
           code: this.code,
-          message: `Duplicate hash key \`${keyText}\` detected.`,
+          message: `Duplicate hash key \`${keyText}\` — remove or rename the duplicate key to avoid silently overwriting earlier entries.`,
           severity: this.defaultSeverity,
           startOffset: element.key.location.startOffset,
           length: element.key.location.length,

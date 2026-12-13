@@ -2,7 +2,19 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
-## [0.3.3] - 2026-12-08
+## [0.3.4] - 2026-12-13
+
+### Improved
+
+- **Symbol Hover UI Redesign (`server/src/navigation/providers.ts`, `extractor.ts`, `workspaceManager.ts`):**
+  - Added a universal `PrismCop` attribution footer with keyboard hints (`F12` Definition · `Shift+F12` References · *PrismCop*) to every navigation hover popover (single symbol, multi-definition disambiguation, `db/schema.rb` columns, and Rails view/partial targets).
+  - Added **lazy source body previews** for undocumented single-definition `method`, `singleton_method`, `scope`, and `attr_*` targets (dedented, capped at 6 lines / 320 chars with `# ...` truncation and automatic fence widening), read on demand from live open buffers or disk with zero extra RAM or disk cache overhead.
+  - Added clean **YARD/RDoc tag formatting** (`@param`, `@option`, `@return`, `@raise`, `@author`, `@example`, `@note`, `@deprecated`, `@see`) separated from headers and footers with `---` horizontal rules, plus explicit `(\`private\`)` / `(\`protected\`)` visibility badges.
+  - Upgraded **multi-definition hover** (`> 1` matches) with a clear disambiguation header (`#name (N definitions — receiver type unknown)`), deterministic priority ranking (current file → `app/models/` → `app/presenters/` → `app/services/` → `app/controllers/` → `lib/`), and clickable qualified symbol links (`[\`Class#method\`](file:///...#Lline) — relative/path.rb:line`).
+- **Actionable Diagnostic Hover Messages (`server/src/rules/`):**
+  - Upgraded terse `"detected."` and vague cop messages (`Style/RedundantReturn`, `Style/FrozenStringLiteralComment`, `Lint/Debugger`, `Lint/EmptyEnsure`, `Lint/FloatComparison`, `Lint/DuplicateHashKey`, `Lint/DuplicateMethods`, `Lint/UnreachableCode`, `Lint/UselessAssignment`, `Lint/Void`, `Layout/TrailingWhitespace`, `Layout/TrailingEmptyLines`, `Performance/Detect`, `Performance/Count`, `Performance/FlatMap`) to clear, actionable **`Problem — Fix`** guidance while preserving clickable `docs/cops/...` mentorship guides.
+
+## [0.3.3] - 2026-12-09
 
 ### Added
 

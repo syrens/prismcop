@@ -46,10 +46,10 @@ function describeVoidExpression(stmt: any, nodeText: string): string | null {
   const type = stmt.constructor?.name;
 
   if (VOID_LITERAL_TYPES.has(type)) {
-    return `Literal \`${nodeText}\` used in void context.`;
+    return `Literal \`${nodeText}\` used in void context — remove the unused expression or assign/return it.`;
   }
   if (VOID_VARIABLE_TYPES.has(type)) {
-    return `Variable \`${nodeText}\` used in void context.`;
+    return `Variable \`${nodeText}\` used in void context — remove the unused read or assign/return it.`;
   }
   if (
     type === "CallNode" &&
@@ -58,7 +58,7 @@ function describeVoidExpression(stmt: any, nodeText: string): string | null {
     PURE_BINARY_OPERATORS.has(stmt.name) &&
     (stmt.arguments_?.arguments_?.length ?? 0) === 1
   ) {
-    return `Operator \`${stmt.name}\` used in void context.`;
+    return `Operator \`${stmt.name}\` used in void context — remove the unused expression or assign/return its result.`;
   }
   return null;
 }

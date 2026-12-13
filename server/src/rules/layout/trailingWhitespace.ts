@@ -109,7 +109,8 @@ export const trailingWhitespaceRule: LintRule = {
       ) {
         ctx.report({
           code: this.code,
-          message: "Trailing whitespace detected.",
+          message:
+            "Trailing whitespace — remove extra spaces or tabs at the end of the line.",
           severity: this.defaultSeverity,
           startOffset: wsStart,
           length: contentEnd - wsStart,

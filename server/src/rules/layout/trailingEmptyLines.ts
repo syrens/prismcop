@@ -27,7 +27,8 @@ export const trailingEmptyLinesRule: LintRule = {
       }
       ctx.report({
         code: this.code,
-        message: "Final newline missing.",
+        message:
+          "Final newline missing — add a single trailing newline at the end of the file.",
         severity: this.defaultSeverity,
         startOffset: highlightStart,
         length: buf.length - highlightStart,
@@ -61,7 +62,7 @@ export const trailingEmptyLinesRule: LintRule = {
         cursor + (cursor < buf.length && buf[cursor] === 0x0d ? 2 : 1);
       ctx.report({
         code: this.code,
-        message: `${extraCount} trailing blank ${extraCount === 1 ? "line" : "lines"} detected.`,
+        message: `${extraCount} trailing blank ${extraCount === 1 ? "line" : "lines"} — keep a single trailing newline at the end of the file.`,
         severity: this.defaultSeverity,
         startOffset: firstExtraNewlineStart,
         length: Math.max(1, buf.length - firstExtraNewlineStart),

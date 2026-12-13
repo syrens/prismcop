@@ -244,7 +244,7 @@ function checkScopeBody(
         if (overwrittenBeforeRead) {
           ctx.report({
             code: ruleCode,
-            message: `Useless assignment to variable - \`${write.name}\` (reassigned before being read).`,
+            message: `Useless assignment to variable \`${write.name}\` (reassigned before being read) — remove the dead assignment.`,
             severity,
             startOffset: write.startOffset,
             length: write.length,
@@ -268,7 +268,7 @@ function checkScopeBody(
 
     ctx.report({
       code: ruleCode,
-      message: `Useless assignment to variable - \`${write.name}\`.`,
+      message: `Useless assignment to variable \`${write.name}\` — remove the unused variable or prefix with \`_\`.`,
       severity,
       startOffset: write.startOffset,
       length: write.length,

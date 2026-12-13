@@ -101,7 +101,8 @@ export const frozenStringLiteralCommentRule: LintRule = {
       if (!frozenLine) return;
       ctx.report({
         code: this.code,
-        message: "Unnecessary frozen string literal comment.",
+        message:
+          "Unnecessary frozen string literal comment — remove `# frozen_string_literal` to match `EnforcedStyle: never`.",
         severity: this.defaultSeverity,
         startOffset: frozenLine.startByte,
         length: frozenLine.endByte - frozenLine.startByte,
@@ -174,7 +175,8 @@ export const frozenStringLiteralCommentRule: LintRule = {
 
     ctx.report({
       code: this.code,
-      message: "Missing frozen string literal comment.",
+      message:
+        "Missing frozen string literal comment — add `# frozen_string_literal: true` at the top of the file.",
       severity: this.defaultSeverity,
       startOffset: firstLine.startByte,
       length: firstCharBytes,

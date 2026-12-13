@@ -48,7 +48,8 @@ export const unreachableCodeRule: LintRule = {
         if (unreachable?.location) {
           ctx.report({
             code: this.code,
-            message: "Unreachable code detected.",
+            message:
+              "Unreachable code — remove statements after unconditional control-flow exits (`return`, `raise`, `break`, or `next`).",
             severity: this.defaultSeverity,
             startOffset: unreachable.location.startOffset,
             length: unreachable.location.length,

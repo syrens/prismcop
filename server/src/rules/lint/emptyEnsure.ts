@@ -13,7 +13,8 @@ export const emptyEnsureRule: LintRule = {
     const loc = node.ensureKeywordLoc ?? node.location;
     ctx.report({
       code: this.code,
-      message: "Empty `ensure` block detected.",
+      message:
+        "Empty `ensure` block — remove the empty `ensure` clause or add cleanup logic.",
       severity: this.defaultSeverity,
       startOffset: loc.startOffset,
       length: loc.length,

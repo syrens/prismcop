@@ -15,6 +15,8 @@ import {
 } from "./types.js";
 
 const MAX_DOC_COMMENT_LINES = 20;
+const MAX_HOVER_PREVIEW_LINES = 6;
+const MAX_HOVER_PREVIEW_CHARS = 320;
 
 const ATTR_DSL_METHODS = new Set([
   "attr_reader",
@@ -244,6 +246,91 @@ export function extractLeadingDocComment(
 
   const joined = collected.reverse().join("\n").trim();
   return joined.length > 0 ? joined : undefined;
+}
+
+/**
+ * Lazily extracts a compact, dedented source preview (at most 6 lines and 320
+ * characters) for an undocumented declaration starting at `range.start.line`.
+ * Appends `# ...` when truncated before the declaration's `end`.
+ * Invoked only on demand during `textDocument/hover` so source bodies are never
+ * stored in RAM or persisted to disk snapshots.
+ */
+export function extractSourcePreview(
+  sourceText: string,
+  range: Range
+): string | undefined {
+  if (sourceText.length === 0 || range.start.line < 0) return undefined;
+
+  const allLines = sourceText.split(/\r?\n/);
+  if (range.start.line >= allLines.length) return undefined;
+
+  const endLine = Math.min(
+    Math.max(range.start.line, range.end.line),
+    allLines.length - 1
+  );
+  const totalLines = endLine - range.start.line + 1;
+  const lineTruncated = totalLines > MAX_HOVER_PREVIEW_LINES;
+  const sliceCount = lineTruncated
+    ? MAX_HOVER_PREVIEW_LINES - 1
+    : totalLines;
+
+  const rawSlice = allLines.slice(
+    range.start.line,
+    range.start.line + sliceCount
+  );
+
+  // Trim trailing empty lines inside the captured slice
+  while (rawSlice.length > 0 && rawSlice[rawSlice.length - 1]!.trim() === "") {
+    rawSlice.pop();
+  }
+  if (rawSlice.length === 0) return undefined;
+
+  // Compute shared leading indentation across non-empty lines and dedent flush-left
+  let minIndent = Infinity;
+  for (const line of rawSlice) {
+    if (line.trim().length === 0) continue;
+    const match = line.match(/^[ \t]*/);
+    const indentLen = match ? match[0].length : 0;
+    if (indentLen < minIndent) {
+      minIndent = indentLen;
+    }
+  }
+  if (!Number.isFinite(minIndent)) minIndent = 0;
+
+  const dedented = rawSlice.map((line) =>
+    line.trim().length === 0 ? "" : line.slice(minIndent).trimEnd()
+  );
+
+  const ellipsis = "# ...";
+  let truncated = lineTruncated;
+
+  const buildCandidate = (lines: readonly string[], withEllipsis: boolean): string =>
+    withEllipsis ? [...lines, ellipsis].join("\n") : lines.join("\n");
+
+  let result = buildCandidate(dedented, truncated);
+  if (result.length > MAX_HOVER_PREVIEW_CHARS) {
+    truncated = true;
+    const kept: string[] = [];
+    // Reserve budget for `\n# ...`
+    const budget = MAX_HOVER_PREVIEW_CHARS - ellipsis.length - 1;
+    let used = 0;
+    for (const line of dedented) {
+      const sep = kept.length > 0 ? 1 : 0;
+      if (used + sep + line.length <= budget) {
+        kept.push(line);
+        used += sep + line.length;
+      } else {
+        if (kept.length === 0) {
+          const remaining = Math.max(1, budget);
+          kept.push(line.slice(0, remaining).trimEnd());
+        }
+        break;
+      }
+    }
+    result = buildCandidate(kept, true);
+  }
+
+  return result.trim().length > 0 ? result : undefined;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

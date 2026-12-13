@@ -137,11 +137,11 @@ describe("Save-time unused code, layout & hash syntax cops", () => {
 
     const res = await lintSnippet(code, { rules: [uselessAssignmentRule] });
     expect(res.offenses.map((o) => o.message)).toEqual([
-      "Useless assignment to variable - `unused_var`.",
-      "Useless assignment to variable - `reassigned` (reassigned before being read).",
-      "Useless assignment to variable - `tmp_unused`.",
-      "Useless assignment to variable - `top_unused`.",
-      "Useless assignment to variable - `a` (reassigned before being read).",
+      "Useless assignment to variable `unused_var` — remove the unused variable or prefix with `_`.",
+      "Useless assignment to variable `reassigned` (reassigned before being read) — remove the dead assignment.",
+      "Useless assignment to variable `tmp_unused` — remove the unused variable or prefix with `_`.",
+      "Useless assignment to variable `top_unused` — remove the unused variable or prefix with `_`.",
+      "Useless assignment to variable `a` (reassigned before being read) — remove the dead assignment.",
     ]);
   });
 
@@ -150,7 +150,9 @@ describe("Save-time unused code, layout & hash syntax cops", () => {
       rules: [trailingEmptyLinesRule],
     });
     expect(missing.result.offenses).toHaveLength(1);
-    expect(missing.result.offenses[0]?.message).toBe("Final newline missing.");
+    expect(missing.result.offenses[0]?.message).toBe(
+      "Final newline missing — add a single trailing newline at the end of the file."
+    );
     expect(missing.fixed).toBe("x = 1\n");
 
     const extra = await autoFixSafeSnippet("x = 1\n\n\n", {
@@ -158,7 +160,7 @@ describe("Save-time unused code, layout & hash syntax cops", () => {
     });
     expect(extra.result.offenses).toHaveLength(1);
     expect(extra.result.offenses[0]?.message).toBe(
-      "2 trailing blank lines detected."
+      "2 trailing blank lines — keep a single trailing newline at the end of the file."
     );
     expect(extra.fixed).toBe("x = 1\n");
 

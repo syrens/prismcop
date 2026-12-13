@@ -30,7 +30,8 @@ export const redundantReturnRule: LintRule = {
 
     ctx.report({
       code: this.code,
-      message: "Redundant `return` detected.",
+      message:
+        "Redundant `return` — Ruby implicitly returns the last evaluated expression; remove `return`.",
       severity: this.defaultSeverity,
       startOffset: keywordLoc.startOffset,
       length: keywordLoc.length,

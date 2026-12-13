@@ -42,7 +42,7 @@ export const performanceFlatMapRule: LintRule = {
 
     ctx.report({
       code: this.code,
-      message: `Use \`flat_map\` instead of \`${inner.name}...flatten(1)\`.`,
+      message: `Use \`flat_map\` instead of \`${inner.name}.flatten(1)\` to avoid intermediate array allocation.`,
       severity: this.defaultSeverity,
       startOffset,
       length: outerEnd - startOffset,

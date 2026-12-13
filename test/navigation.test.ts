@@ -20,6 +20,7 @@ import {
   MarkupKind,
   SymbolKind,
 } from "vscode-languageserver/node";
+import { LintEngine } from "../server/src/engine.js";
 import {
   getIndexSnapshotPath,
   INDEX_CACHE_PRISMCOP_VERSION,
@@ -30,10 +31,12 @@ import {
 import {
   extractFileSymbols,
   extractLeadingDocComment,
+  extractSourcePreview,
 } from "../server/src/navigation/extractor.js";
 import {
   buildDefinitionLinks,
   buildHover,
+  formatDocMarkdown,
   sanitizeDocMarkdown,
   searchWorkspaceSymbols,
 } from "../server/src/navigation/providers.js";
@@ -46,6 +49,7 @@ import {
 } from "../server/src/navigation/symbolIndex.js";
 import { filePathToUri } from "../server/src/navigation/types.js";
 import { parseRuby } from "../server/src/parser.js";
+import { ALL_RULES } from "../server/src/rules/index.js";
 import {
   uriToFilePath,
   WorkspaceManager,
@@ -447,8 +451,12 @@ describe("v0.3.2 Section 2: Definition Resolution Engine (resolver.ts)", () => {
       typeof hover!.contents === "object" && "value" in hover!.contents
         ? hover!.contents.value
         : "";
-    expect(md).toContain("```ruby\ndef archive!\n```");
-    expect(md).toContain("…and 15 more (use F12 / Cmd+Click to peek all)");
+    expect(md).toContain(
+      "```ruby\n#archive! (20 definitions — receiver type unknown)\n```"
+    );
+    expect(md).toContain(
+      "*+15 more — press `F12` to peek all or `Shift+F12` for references · PrismCop*"
+    );
   });
 });
 
@@ -853,8 +861,9 @@ describe("v0.3.2 Audit Hardening (H1–H4, M1–M4, L1–L2)", () => {
     expect(runMd).toContain("[app/orders (legacy)/\\[v2\\]/sync.rb:5](");
     expect(runMd).toContain("%28legacy%29");
     expect(runMd).not.toMatch(/\]\([^)]*\(legacy\)[^)]*\)/);
-    // Doc fence closed prior to Defined in link
-    expect(runMd).toMatch(/SpecialSync\.run\n```\n\nDefined in \[/);
+    // Doc fence closed prior to `---` and Defined in link + PrismCop footer
+    expect(runMd).toMatch(/SpecialSync\.run\n```\n\n---\n\nDefined in \[/);
+    expect(runMd).toContain("· *PrismCop*");
 
     // LocationLink targetUri keeps standard pathToFileURL format
     const links = buildDefinitionLinks(runSym.selectionRange, [runSym])!;
@@ -1319,7 +1328,8 @@ describe("v0.3.2 Featherweight Persistent Indexer & Low-Spec Scheduler", () => {
     );
     const diskMd = (diskHover!.contents as { value: string }).value;
     expect(diskMd).toContain("Disk doc for Invoice.");
-    expect(diskMd).toMatch(/Invoice\.issue\n```\n\nDefined in \[/);
+    expect(diskMd).toMatch(/Invoice\.issue\n```\n\n---\n\nDefined in \[/);
+    expect(diskMd).toContain("· *PrismCop*");
 
     // 2. Open dirty edit on invoice.rb -> hover reads live unsaved doc comment without saving
     const dirtyInvoice = [
@@ -2030,5 +2040,237 @@ describe("v0.3.2 Featherweight Persistent Indexer & Low-Spec Scheduler", () => {
     await s2.getSymbolIndexManager().waitForReconciliation(pruneRepo);
     expect(s2.getSymbolIndexManager().getLastReconcileStats(pruneRepo)?.hydratedFromDisk).toBe(true);
     s2.dispose();
+  });
+});
+
+describe("v0.3.4 Symbol Hover & Diagnostic UI Polish", () => {
+  it("renders lazy dedented source body previews for undocumented methods (capped at 6 lines / 320 chars, widened fences, open buffer edits) and omits preview when documented", async () => {
+    const repo = createTempTree({
+      ".ruby-version": "3.3.0\n",
+      "app/services/calculator.rb": [
+        "module Billing",
+        "  class Calculator",
+        "    # Computes the final total.",
+        "    # @author Raynald Serenas",
+        "    # @param subtotal [Integer] base amount in cents",
+        "    # @return [Integer] total with tax",
+        "    def total_with_tax(subtotal)",
+        "      subtotal + compute_tax(subtotal)",
+        "    end",
+        "",
+        "    private",
+        "",
+        "    def compute_tax(amount)",
+        "      rate = 0.1",
+        "      tax = amount * rate",
+        "      rounded = tax.round",
+        "      adjusted = rounded + 1",
+        "      capped = [adjusted, 100].min",
+        "      capped",
+        "    end",
+        "",
+        "    def fenced_body",
+        '      "```ruby```"',
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+      "app/services/caller.rb": [
+        "class Caller",
+        "  def run",
+        "    calc = Billing::Calculator.new",
+        "    calc.total_with_tax(100)",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    });
+
+    const calcAbs = path.join(repo, "app/services/calculator.rb");
+    const calcUri = pathToFileURL(calcAbs).href;
+    const calcText = readFileSync(calcAbs, "utf8");
+    const callerAbs = path.join(repo, "app/services/caller.rb");
+    const callerUri = pathToFileURL(callerAbs).href;
+    const callerText = readFileSync(callerAbs, "utf8");
+
+    const mgr = new WorkspaceManager();
+    mgr.setWorkspaceFolders([pathToFileURL(repo).href]);
+
+    // 1. Documented method: YARD tags formatted on separate lines with `---` separators, NO source preview, `*PrismCop*` footer
+    const docHover = await mgr.getHover(
+      callerUri,
+      { line: 3, character: 12 },
+      { version: 1, text: callerText }
+    );
+    const docMd = (docHover!.contents as { value: string }).value;
+    expect(docMd).toContain("```ruby\ndef total_with_tax(subtotal)\n```");
+    expect(docMd).toContain("---\n\nComputes the final total.");
+    expect(docMd).toContain("**@author** Raynald Serenas");
+    expect(docMd).toContain("**@param** `subtotal` [Integer] base amount in cents");
+    expect(docMd).toContain("**@return** [Integer] total with tax");
+    expect(docMd).not.toContain("subtotal + compute_tax(subtotal)");
+    expect(docMd).toContain(
+      "· `F12` Definition · `Shift+F12` References · *PrismCop*"
+    );
+
+    // 2. Undocumented private method (>6 lines): visibility badge (`private`), dedented 6-line preview ending with `# ...`, `*PrismCop*` footer
+    const privHover = await mgr.getHover(
+      calcUri,
+      { line: 7, character: 20 }, // `compute_tax` call inside `total_with_tax`
+      { version: 1, text: calcText }
+    );
+    const privMd = (privHover!.contents as { value: string }).value;
+    expect(privMd).toContain("_Instance Method_ (`private`) in `Billing::Calculator`");
+    expect(privMd).toContain(
+      "---\n\n```ruby\ndef compute_tax(amount)\n  rate = 0.1\n  tax = amount * rate\n  rounded = tax.round\n  adjusted = rounded + 1\n# ...\n```"
+    );
+    expect(privMd).toContain("· *PrismCop*");
+
+    // 3. Undocumented method whose body contains triple backticks widens outer fence to 4 backticks
+    const fenceHover = await mgr.getHover(
+      calcUri,
+      { line: 21, character: 10 }, // `def fenced_body`
+      { version: 1, text: calcText }
+    );
+    const fenceMd = (fenceHover!.contents as { value: string }).value;
+    expect(fenceMd).toContain('````ruby\ndef fenced_body\n  "```ruby```"\nend\n````');
+
+    // 4. Open dirty buffer update reflects immediately in lazy source preview
+    const dirtyCalcText = calcText.replace("rate = 0.1", "rate = 0.25");
+    const dirtyPrivHover = await mgr.getHover(
+      calcUri,
+      { line: 7, character: 20 },
+      { version: 2, text: dirtyCalcText }
+    );
+    expect((dirtyPrivHover!.contents as { value: string }).value).toContain(
+      "rate = 0.25"
+    );
+
+    // 5. Direct `extractSourcePreview` 320-char cap check
+    const longLine = `    x = "${"a".repeat(400)}"`;
+    const longPreview = extractSourcePreview(`  def huge\n${longLine}\n  end\n`, {
+      start: { line: 0, character: 0 },
+      end: { line: 2, character: 5 },
+    });
+    expect(longPreview).toBeDefined();
+    expect(longPreview!.length).toBeLessThanOrEqual(320);
+    expect(longPreview!.endsWith("# ...")).toBe(true);
+
+    // 6. Direct `formatDocMarkdown` check leaves fenced code blocks untouched
+    const formatted = formatDocMarkdown(
+      "Summary line.\n@param user [User] owner\n@return [Boolean] ok\n```ruby\n@param_not_a_tag = 1\n```"
+    );
+    expect(formatted).toContain("**@param** `user` [User] owner  \n**@return** [Boolean] ok");
+    expect(formatted).toContain("@param_not_a_tag = 1");
+
+    mgr.dispose();
+  });
+
+  it("formats multi-definition hover with disambiguation header, deterministic path priority (models -> presenters -> services), clickable qualified links, and PrismCop footer", async () => {
+    const repo = createTempTree({
+      ".ruby-version": "3.3.0\n",
+      "lib/tenant_misc.rb": "class TenantMisc\n  attr_reader :subdomain\nend\n",
+      "app/controllers/tenants_controller.rb":
+        "class TenantsController\n  def subdomain\n    'ctrl'\n  end\nend\n",
+      "app/services/subdomain_service.rb":
+        "class SubdomainService\n  def subdomain\n    'svc'\n  end\nend\n",
+      "app/presenters/account_presenter.rb":
+        "class AccountPresenter\n  attr_reader :subdomain\nend\n",
+      "app/models/account.rb":
+        "class Account\n  attr_reader :subdomain\nend\n",
+      "app/jobs/sync_job.rb":
+        "class SyncJob\n  def subdomain\n    'job'\n  end\nend\n",
+      "app/helpers/url_helper.rb":
+        "module UrlHelper\n  def build(obj)\n    obj.subdomain\n  end\nend\n",
+    });
+
+    const helperAbs = path.join(repo, "app/helpers/url_helper.rb");
+    const helperUri = pathToFileURL(helperAbs).href;
+    const helperText = readFileSync(helperAbs, "utf8");
+
+    const mgr = new WorkspaceManager();
+    mgr.setWorkspaceFolders([pathToFileURL(repo).href]);
+
+    const hover = await mgr.getHover(
+      helperUri,
+      { line: 2, character: 10 },
+      { version: 1, text: helperText }
+    );
+    const md = (hover!.contents as { value: string }).value;
+    expect(md).toContain(
+      "```ruby\n#subdomain (6 definitions — receiver type unknown)\n```"
+    );
+
+    // Deterministic priority order: app/models -> app/presenters -> app/services -> app/controllers -> lib
+    const modelIdx = md.indexOf("[`Account#subdomain`](");
+    const presenterIdx = md.indexOf("[`AccountPresenter#subdomain`](");
+    const serviceIdx = md.indexOf("[`SubdomainService#subdomain`](");
+    const controllerIdx = md.indexOf("[`TenantsController#subdomain`](");
+    const libIdx = md.indexOf("[`TenantMisc#subdomain`](");
+    expect(modelIdx).toBeGreaterThan(-1);
+    expect(presenterIdx).toBeGreaterThan(modelIdx);
+    expect(serviceIdx).toBeGreaterThan(presenterIdx);
+    expect(controllerIdx).toBeGreaterThan(serviceIdx);
+    expect(libIdx).toBeGreaterThan(controllerIdx);
+    expect(md).toContain("— app/presenters/account_presenter.rb:2");
+    expect(md).toContain(
+      "*+1 more — press `F12` to peek all or `Shift+F12` for references · PrismCop*"
+    );
+
+    mgr.dispose();
+  });
+
+  it("emits actionable Problem — Fix diagnostic messages for Style/RedundantReturn, Lint/Debugger, Lint/EmptyEnsure, Lint/FloatComparison, and Performance/* cops", async () => {
+    const engine = new LintEngine(ALL_RULES);
+    const config = {
+      targetRubyVersion: 3.3,
+      targetRailsVersion: 7.1,
+      excludePatterns: [],
+      disabledRules: new Set<string>(),
+      severityOverrides: new Map(),
+    };
+
+    const code = [
+      "# frozen_string_literal: true",
+      "def sample(items, x)",
+      "  binding.pry",
+      "  items.select { |i| i > 0 }.first",
+      "  items.select { |i| i > 0 }.count",
+      "  items.map { |i| [i] }.flatten(1)",
+      "  x == 0.1",
+      "  begin",
+      "    1",
+      "  ensure",
+      "  end",
+      "  return x",
+      "end",
+      "",
+    ].join("\n");
+
+    const res = await engine.lint(code, "/repo/app/services/sample.rb", config, "/repo");
+    const byCode = new Map(res.offenses.map((o) => [o.code, o.message]));
+
+    expect(byCode.get("Style/RedundantReturn")).toBe(
+      "Redundant `return` — Ruby implicitly returns the last evaluated expression; remove `return`."
+    );
+    expect(byCode.get("Lint/Debugger")).toBe(
+      "Debugger call `binding.pry` — remove debug breakpoints before committing."
+    );
+    expect(byCode.get("Lint/EmptyEnsure")).toBe(
+      "Empty `ensure` block — remove the empty `ensure` clause or add cleanup logic."
+    );
+    expect(byCode.get("Lint/FloatComparison")).toContain(
+      "compare within a tolerance using `(a - b).abs < Float::EPSILON` or `.round`"
+    );
+    expect(byCode.get("Performance/Detect")).toBe(
+      "Use `detect` instead of `select.first` to stop iterating on the first match."
+    );
+    expect(byCode.get("Performance/Count")).toBe(
+      "Use `count` instead of `select.count` to avoid allocating an intermediate array."
+    );
+    expect(byCode.get("Performance/FlatMap")).toBe(
+      "Use `flat_map` instead of `map.flatten(1)` to avoid intermediate array allocation."
+    );
   });
 });
