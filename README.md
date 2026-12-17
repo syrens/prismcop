@@ -7,8 +7,8 @@
 ## Why PrismCop?
 
 - **Zero Host Dependencies:** Runs 100% in Node.js via `@ruby/prism` WASM—ideal for Docker-only workflows, Windows, and low-spec machines.
-- **RuboCop-Compatible Linting & Auto-Fix:** 62 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + `inherit_from`, safe/unsafe quick-fixes, `Format Document`, and live Status Bar counts.
-- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `db/schema.rb` columns and Rails views/partials), rich Hover popovers (YARD tags, lazy source body previews, visibility badges, and clickable links), Find All References (`Shift + F12`), Safe Rename (`F2`), Workspace Symbols (`Cmd + T`), and Outline.
+- **RuboCop-Compatible Linting & Auto-Fix:** 65 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + `inherit_from`, safe/unsafe quick-fixes, `Format Document`, and an interactive Status Bar Quick-Pick menu.
+- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `config/routes.rb` helpers, `ActiveSupport::Concern` MRO, `db/schema.rb` columns, and Rails views/partials), rich Hover popovers (YARD tags, lazy source body previews, visibility badges, and clickable links), Find All References (`Shift + F12`), Safe Rename (`F2`), Workspace Symbols (`Cmd + T`), and Outline.
 - **Featherweight & Fast:** Persistent disk cache (`<150ms` warm boot), `stat`-only incremental reconciliation, time-sliced CPU scheduling, and `*_spec.rb` skipped in background scans by default.
 - **Multi-Ruby (`2.1.5`–`4.0+`) & Multi-Rails (`3.2`–`8.x`):** Automatic per-project version and root discovery—even across multiple apps open in a single window.
 - **Built-In Mentorship:** Clickable cop codes open concise Bad-vs-Good guides under [`docs/cops/`](docs/cops/).
@@ -27,14 +27,14 @@
 }
 ```
 
-> **Tip:** Already using Ruby LSP or Solargraph? Set `"prismcop.navigation.enabled": false` to keep PrismCop diagnostics & auto-fixes without duplicate navigation. Run **`PrismCop: Restart Server`** or **`PrismCop: Rebuild Symbol Index`** from the Command Palette anytime.
+> **Tip:** Click `PrismCop: ✓` in the Status Bar for one-click actions (Toggle Lint Mode, Toggle Code Navigation for Ruby LSP/Solargraph users, Safe Auto-Fix, Rebuild Symbol Index, or Restart Server).
 
-## Included Rules (62 Cops / 11 Departments)
+## Included Rules (65 Cops / 11 Departments)
 
 | Department               | Count | What It Catches                                                                        |
 | :----------------------- | :---: | :------------------------------------------------------------------------------------- |
-| `Rails/*`                |  18   | ActiveRecord traps (`FindEach`, `FindBy`, `Pluck`, `WhereExists`), `NegateInclude`, XSS, timezones |
-| `Lint/*`                 |  16   | Real-time `Lint/Syntax`, debuggers, shadowing, unused args/vars, duplicate methods, `rescue Exception` |
+| `Rails/*`                |  20   | ActiveRecord traps (`FindEach`, `FindBy`, `Pluck`, `WhereExists`, `WhereNot`, `DuplicateAssociation`), `NegateInclude`, XSS, timezones |
+| `Lint/*`                 |  17   | Real-time `Lint/Syntax`, debuggers, duplicate branches/methods, shadowing, unused args/vars, `rescue Exception` |
 | `SyntaxCompat/*`         |   6   | Ruby `2.1`–`3.0` syntax incompatibilities (`&.`, `<<~`, `_1`, pattern matching, `def f = x`) |
 | `Style/*`                |   6   | `frozen_string_literal`, hash rockets, guard clauses, redundant `return`, docs         |
 | `Security/*`             |   4   | Dynamic `eval`, unsafe `open`/`URI.open`, `YAML.load` (`<= 3.0`), `Marshal.load`       |
@@ -44,7 +44,7 @@
 | `Bundler/*`, `Gemspec/*` |   2   | Duplicate `gem` declarations and missing `required_ruby_version`                       |
 | `Metrics/*`              |   1   | Method cyclomatic complexity (`Max: 10`)                                               |
 
-See [docs/RULES.md](docs/RULES.md) for the full 62-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
+See [docs/RULES.md](docs/RULES.md) for the full 65-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
 
 ## Zero-Ruby CLI
 

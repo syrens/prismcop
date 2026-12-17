@@ -4,12 +4,14 @@ import type { Position, Range } from "vscode-languageserver/node";
 import {
   canonicalizePath,
   computeRelativePath,
+  isWindowsDrivePath,
   normalizePathKey,
   normalizePosixPath,
 } from "../config.js";
 import type { ParsedRubyDocument, SourceMapper } from "../parser.js";
 import {
   camelize,
+  moduleBodyExtendsConcern,
   RAILS_CALLBACK_DSL_METHODS,
   singularize,
 } from "./extractor.js";
@@ -227,6 +229,7 @@ type CursorHit =
 interface HitContext {
   namespaces: string[];
   inSingletonClass: boolean;
+  inConcern: boolean;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   enclosingDef: any | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -268,9 +271,18 @@ function findCursorHit(
         : [...ctx.namespaces, ...segments];
 
       if (decl.body) {
+        const isConcernClassMethods =
+          type === "ModuleNode" &&
+          rawPath === "ClassMethods" &&
+          ctx.inConcern;
+        const isConcernMod =
+          type === "ModuleNode" &&
+          !isConcernClassMethods &&
+          moduleBodyExtendsConcern(decl.body, mapper);
         walk(decl.body, {
-          namespaces: nextNamespaces,
-          inSingletonClass: false,
+          namespaces: isConcernClassMethods ? ctx.namespaces : nextNamespaces,
+          inSingletonClass: isConcernClassMethods,
+          inConcern: isConcernMod,
           enclosingDef: null,
           enclosingContainerNode: decl,
         });
@@ -289,6 +301,7 @@ function findCursorHit(
         walk(scls.body, {
           namespaces: ctx.namespaces,
           inSingletonClass: true,
+          inConcern: false,
           enclosingDef: null,
           enclosingContainerNode: scls,
         });
@@ -556,7 +569,18 @@ function findCursorHit(
         return;
       }
       if (call.block && locCoversOffset(call.block.location, offset)) {
-        walk(call.block, ctx);
+        if (
+          call.receiver === null &&
+          call.name === "class_methods" &&
+          call.block.constructor?.name === "BlockNode"
+        ) {
+          walk(call.block, {
+            ...ctx,
+            inSingletonClass: true,
+          });
+        } else {
+          walk(call.block, ctx);
+        }
         return;
       }
 
@@ -616,6 +640,7 @@ function findCursorHit(
   walk(root, {
     namespaces: [],
     inSingletonClass: false,
+    inConcern: false,
     enclosingDef: null,
     enclosingContainerNode: root,
   });
@@ -673,6 +698,81 @@ function extractRenderViewHit(call: any, args: readonly any[], offset: number): 
   }
 
   return null;
+}
+
+function resolveRouteHelperForCall(
+  methodName: string,
+  projectRoot: string,
+  index: ProjectSymbolIndex
+): IndexedSymbol[] {
+  if (index.routesByHelper.size === 0) return [];
+  const match = methodName.match(/^(.+)_(?:path|url)$/);
+  if (!match) return [];
+  const helperBase = match[1]!;
+  const routes = index.getRoutesForHelper(helperBase);
+  if (routes.length === 0) return [];
+
+  const results: IndexedSymbol[] = [];
+  for (const route of routes) {
+    const posixRel = normalizePosixPath(route.relativePath);
+    const routeAbs =
+      process.platform !== "win32" && isWindowsDrivePath(projectRoot)
+        ? `${normalizePosixPath(projectRoot).replace(/\/+$/, "")}/${posixRel}`
+        : canonicalizePath(path.resolve(projectRoot, ...posixRel.split("/")));
+    const range = {
+      start: { line: route.line, character: route.character },
+      end: { line: route.line, character: route.character + route.length },
+    };
+
+    const controllerClass = route.controller
+      ? `${camelize(route.controller)}Controller`
+      : "";
+    let controllerTarget:
+      | { qualifiedName: string; uri: string; line: number }
+      | undefined;
+    if (controllerClass && route.action) {
+      const actionHits = resolveMethodOnHierarchy(
+        controllerClass,
+        route.action,
+        "instance",
+        index
+      );
+      const actionSym = actionHits[0];
+      if (actionSym) {
+        controllerTarget = {
+          qualifiedName: `${controllerClass}#${route.action}`,
+          uri: actionSym.uri,
+          line: actionSym.range.start.line,
+        };
+      }
+    }
+
+    const verbsStr = route.verbs.join("|");
+    const signature = `${methodName} # => ${verbsStr} ${route.pathPattern}`;
+    results.push({
+      name: methodName,
+      qualifiedName: methodName,
+      containerName: controllerClass,
+      kind: "method",
+      visibility: "public",
+      signature,
+      filePath: routeAbs,
+      relativePath: route.relativePath,
+      uri: filePathToUri(routeAbs),
+      range,
+      selectionRange: range,
+      routeMeta: {
+        helperBase: route.helperBase,
+        verbs: route.verbs,
+        pathPattern: route.pathPattern,
+        controller: route.controller,
+        action: route.action,
+        ...(controllerTarget ? { controllerTarget } : {}),
+      },
+    });
+  }
+
+  return results;
 }
 
 function resolveSchemaColumnForClass(
@@ -919,7 +1019,8 @@ function resolveMethodOnHierarchy(
       if (direct.length > 0) return direct;
     }
 
-    // 3. Mixins: `include` (instance) or `extend` (singleton)
+    // 3. Mixins: `include` (instance) or `extend` (singleton), plus `ActiveSupport::Concern`
+    //    `class_methods` / `included` scopes mixed in via `include` / `prepend`
     for (const meta of metas) {
       const mixinNames =
         mode === "singleton"
@@ -943,6 +1044,30 @@ function resolveMethodOnHierarchy(
             depth + 1
           );
           if (hit.length > 0) return hit;
+        }
+      }
+
+      if (mode === "singleton" || mode === "any") {
+        const concernMixins = [
+          ...[...meta.prepends].reverse(),
+          ...[...meta.includes].reverse(),
+        ];
+        for (const mixinName of concernMixins) {
+          const resolvedMixin = resolveClassQualifiedName(
+            mixinName,
+            namespaceSegments,
+            index
+          );
+          if (resolvedMixin) {
+            const hit = resolveConcernClassMethod(
+              resolvedMixin,
+              methodName,
+              index,
+              visited,
+              depth + 1
+            );
+            if (hit.length > 0) return hit;
+          }
         }
       }
     }
@@ -1011,6 +1136,59 @@ function resolveMethodInMixin(
           resolved,
           methodName,
           mode,
+          index,
+          visited,
+          depth + 1
+        );
+        if (hit.length > 0) return hit;
+      }
+    }
+  }
+  return [];
+}
+
+/**
+ * Resolves singleton/class methods and scopes exposed via `ActiveSupport::Concern`
+ * (`class_methods do ... end`, `module ClassMethods`, and `included do scope ... end`)
+ * across transitive concern `include` / `prepend` chains (cycle-guarded).
+ */
+function resolveConcernClassMethod(
+  mixinQName: string,
+  methodName: string,
+  index: ProjectSymbolIndex,
+  visited: Set<string>,
+  depth: number
+): IndexedSymbol[] {
+  if (depth > MAX_HIERARCHY_DEPTH) return [];
+  const visitKey = `${mixinQName}::concern_singleton`;
+  if (visited.has(visitKey)) return [];
+  visited.add(visitKey);
+
+  const direct = lookupDirectMembers(mixinQName, methodName, "singleton", index);
+  if (direct.length > 0) return direct;
+
+  // Fallback for `module ClassMethods` when `extend ActiveSupport::Concern` appeared after it
+  const classMethodsHit = lookupDirectMembers(
+    `${mixinQName}::ClassMethods`,
+    methodName,
+    "instance",
+    index
+  );
+  if (classMethodsHit.length > 0) return classMethodsHit;
+
+  const metas = index.classesByQualifiedName.get(mixinQName) ?? [];
+  const nsSegments = mixinQName.split("::");
+  for (const meta of metas) {
+    const nestedMixins = [
+      ...[...meta.prepends].reverse(),
+      ...[...meta.includes].reverse(),
+    ];
+    for (const nested of nestedMixins) {
+      const resolved = resolveClassQualifiedName(nested, nsSegments, index);
+      if (resolved) {
+        const hit = resolveConcernClassMethod(
+          resolved,
+          methodName,
           index,
           visited,
           depth + 1
@@ -1455,6 +1633,16 @@ export function resolveSymbolAtPosition(
       }
     }
 
+    // Rails route helpers (`users_path`, `edit_admin_order_url`, `root_path`)
+    const routeHits = resolveRouteHelperForCall(
+      methodName,
+      projectRoot,
+      projectIndex
+    );
+    if (routeHits.length > 0) {
+      return { originRange, matches: routeHits };
+    }
+
     // Check top-level methods if no class hit
     const fallback = rankFallbackMatches(
       methodName,
@@ -1535,6 +1723,16 @@ export function resolveSymbolAtPosition(
         return { originRange, matches: schemaHits };
       }
     }
+  }
+
+  // Rails route helpers called on an explicit receiver (e.g. `main_app.orders_path`, `url_helpers.root_url`)
+  const explicitRouteHits = resolveRouteHelperForCall(
+    methodName,
+    projectRoot,
+    projectIndex
+  );
+  if (explicitRouteHits.length > 0) {
+    return { originRange, matches: explicitRouteHits };
   }
 
   // 5d. Workspace fallback (ambiguous receiver, capped at 20)

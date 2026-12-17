@@ -39,6 +39,19 @@ export interface IndexedSymbol {
   };
   /** Transient flag set only when resolved to an `app/views/**` file. */
   isViewTarget?: boolean;
+  /** Transient metadata set only when resolved to a Rails route helper (`config/routes.rb`). */
+  routeMeta?: {
+    helperBase: string;
+    verbs: string[];
+    pathPattern: string;
+    controller: string;
+    action: string;
+    controllerTarget?: {
+      qualifiedName: string;
+      uri: string;
+      line: number;
+    };
+  };
 }
 
 export type IndexedReferenceKind =
@@ -86,12 +99,36 @@ export interface IndexedSchemaSnapshot {
   tables: IndexedSchemaTable[];
 }
 
+export interface IndexedRoute {
+  helperBase: string;
+  verbs: string[];
+  pathPattern: string;
+  controller: string;
+  action: string;
+  relativePath: string;
+  line: number;
+  character: number;
+  length: number;
+}
+
+export interface IndexedRouteFileStat {
+  relativePath: string;
+  mtimeMs: number;
+  size: number;
+}
+
+export interface IndexedRoutesSnapshot {
+  routeFiles: IndexedRouteFileStat[];
+  routes: IndexedRoute[];
+}
+
 export interface IndexedClassMeta {
   qualifiedName: string;
   name: string;
   kind: "class" | "module";
   superclass?: string;
   tableName?: string;
+  isConcern?: boolean;
   includes: string[];
   extends: string[];
   prepends: string[];

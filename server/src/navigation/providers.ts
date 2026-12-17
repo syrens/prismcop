@@ -172,9 +172,15 @@ export function formatDocMarkdown(doc: string): string {
       let formattedRest = rest;
 
       if ((tagName === "param" || tagName === "option") && rest.length > 0) {
-        // Match `@param user [User] desc` or `@param [User] user desc`
-        const nameFirst = rest.match(/^([a-zA-Z_][a-zA-Z0-9_?!]*)(.*)$/);
-        const typeFirst = rest.match(/^(\[[^\]]+\])\s+([a-zA-Z_][a-zA-Z0-9_?!]*)(.*)$/);
+        // Match `@param user [User] desc`, `@param *args [Array]`, `@param **opts [Hash]`,
+        // `@param &block [Proc]`, `@param force: [Boolean]`, anonymous `@param * [Array]` /
+        // `@param ** [Hash]` / `@param & [Proc]`, or `@param [User] user desc`
+        const nameFirst = rest.match(
+          /^((?:\*{1,2}|&)?[a-zA-Z_][a-zA-Z0-9_?!]*:?|\*{1,2}|&)(?=\s|$)(.*)$/
+        );
+        const typeFirst = rest.match(
+          /^(\[[^\]]+\])\s+((?:\*{1,2}|&)?[a-zA-Z_][a-zA-Z0-9_?!]*:?|\*{1,2}|&)(?=\s|$)(.*)$/
+        );
         if (nameFirst) {
           formattedRest = `\`${nameFirst[1]}\`${nameFirst[2]}`;
         } else if (typeFirst) {
@@ -331,6 +337,34 @@ export function buildHover(
   if (top.schemaColumnMeta) {
     sections.push(formatRubyCodeFence(top.signature));
     sections.push(`_Database Column_ on \`${top.schemaColumnMeta.tableName}\``);
+    sections.push("---");
+    sections.push(
+      `Defined in ${formatDefinitionLink(top)} · ${SINGLE_HOVER_ACTIONS}`
+    );
+    return {
+      range: originRange,
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: sections.join("\n\n"),
+      },
+    };
+  }
+
+  if (top.routeMeta) {
+    sections.push(formatRubyCodeFence(top.signature));
+    const meta = top.routeMeta;
+    if (meta.controllerTarget) {
+      const ctrlLine = meta.controllerTarget.line + 1;
+      const safeCtrlUri = encodeMarkdownLinkUri(meta.controllerTarget.uri);
+      const ctrlSpan = formatCodeSpan(meta.controllerTarget.qualifiedName);
+      sections.push(
+        `_Rails Route_ → [${ctrlSpan}](${safeCtrlUri}#L${ctrlLine})`
+      );
+    } else if (meta.controller && meta.action) {
+      sections.push(`_Rails Route_ → \`${meta.controller}#${meta.action}\``);
+    } else {
+      sections.push("_Rails Route_");
+    }
     sections.push("---");
     sections.push(
       `Defined in ${formatDefinitionLink(top)} · ${SINGLE_HOVER_ACTIONS}`

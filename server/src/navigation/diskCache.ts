@@ -7,11 +7,15 @@ import {
   normalizePathKey,
   normalizePosixPath,
 } from "../config.js";
+import { isRailsRouteFile } from "./routesParser.js";
 import {
   filePathToUri,
   type IndexedClassMeta,
   type IndexedReference,
   type IndexedReferenceKind,
+  type IndexedRoute,
+  type IndexedRouteFileStat,
+  type IndexedRoutesSnapshot,
   type IndexedSchemaColumn,
   type IndexedSchemaSnapshot,
   type IndexedSchemaTable,
@@ -20,9 +24,9 @@ import {
   type SymbolVisibility,
 } from "./types.js";
 
-export const INDEX_CACHE_SCHEMA_VERSION = 2;
+export const INDEX_CACHE_SCHEMA_VERSION = 3;
 export const SNAPSHOT_SCHEMA_VERSION = INDEX_CACHE_SCHEMA_VERSION;
-export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.3";
+export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.5";
 
 export interface CompactDiskSymbol {
   name: string;
@@ -44,6 +48,7 @@ export interface CompactDiskClassMeta {
   kind: "class" | "module";
   superclass?: string;
   tableName?: string;
+  isConcern?: boolean;
   includes: string[];
   extends: string[];
   prepends: string[];
@@ -63,6 +68,8 @@ export interface ProjectIndexSnapshot {
   projectRoot: string;
   files: Record<string, DiskCacheFileEntry>;
   schemaTables?: IndexedSchemaSnapshot;
+  routes?: IndexedRoute[];
+  routeFiles?: IndexedRouteFileStat[];
 }
 
 export interface HydratedDiskFileEntry {
@@ -78,6 +85,7 @@ export interface HydratedDiskFileEntry {
 export interface HydratedProjectSnapshot {
   files: HydratedDiskFileEntry[];
   schemaTables?: IndexedSchemaSnapshot;
+  routesSnapshot?: IndexedRoutesSnapshot;
 }
 
 const VALID_SYMBOL_KINDS = new Set<IndexedSymbolKind>([
@@ -227,6 +235,7 @@ export function compactClassMetasForDisk(
     };
     if (meta.superclass !== undefined) out.superclass = meta.superclass;
     if (meta.tableName !== undefined) out.tableName = meta.tableName;
+    if (meta.isConcern === true) out.isConcern = true;
     return out;
   });
 }
@@ -351,6 +360,76 @@ function validateSchemaSnapshot(raw: unknown): IndexedSchemaSnapshot | null {
     size: s["size"],
     tables,
   };
+}
+
+function validateRoutesSnapshot(
+  rawRoutes: unknown,
+  rawRouteFiles: unknown
+): IndexedRoutesSnapshot | null {
+  if (!Array.isArray(rawRoutes) || !Array.isArray(rawRouteFiles)) return null;
+
+  const routeFiles: IndexedRouteFileStat[] = [];
+  for (const rf of rawRouteFiles) {
+    if (!rf || typeof rf !== "object") return null;
+    const rec = rf as Record<string, unknown>;
+    const rel = rec["relativePath"];
+    const mtimeMs = rec["mtimeMs"];
+    const size = rec["size"];
+    const isMissingSentinel = mtimeMs === -1 && size === -1;
+    if (
+      typeof rel !== "string" ||
+      !isSafeRelativePath(rel) ||
+      !isRailsRouteFile(rel) ||
+      typeof mtimeMs !== "number" ||
+      !Number.isFinite(mtimeMs) ||
+      typeof size !== "number" ||
+      !Number.isFinite(size) ||
+      (!isMissingSentinel && (mtimeMs < 0 || size < 0))
+    ) {
+      return null;
+    }
+    routeFiles.push({
+      relativePath: normalizePosixPath(rel),
+      mtimeMs,
+      size,
+    });
+  }
+
+  const routes: IndexedRoute[] = [];
+  for (const r of rawRoutes) {
+    if (!r || typeof r !== "object") return null;
+    const rec = r as Record<string, unknown>;
+    if (
+      typeof rec["helperBase"] !== "string" ||
+      rec["helperBase"].length === 0 ||
+      !isStringArray(rec["verbs"]) ||
+      rec["verbs"].length === 0 ||
+      typeof rec["pathPattern"] !== "string" ||
+      typeof rec["controller"] !== "string" ||
+      typeof rec["action"] !== "string" ||
+      typeof rec["relativePath"] !== "string" ||
+      !isSafeRelativePath(rec["relativePath"]) ||
+      !isRailsRouteFile(rec["relativePath"]) ||
+      !isNonNegativeInt(rec["line"]) ||
+      !isNonNegativeInt(rec["character"]) ||
+      !isPositiveInt(rec["length"])
+    ) {
+      return null;
+    }
+    routes.push({
+      helperBase: rec["helperBase"],
+      verbs: rec["verbs"],
+      pathPattern: rec["pathPattern"],
+      controller: rec["controller"],
+      action: rec["action"],
+      relativePath: normalizePosixPath(rec["relativePath"]),
+      line: rec["line"],
+      character: rec["character"],
+      length: rec["length"],
+    });
+  }
+
+  return { routeFiles, routes };
 }
 
 /**
@@ -493,6 +572,9 @@ export async function loadProjectSnapshot(
       if (m.tableName !== undefined && typeof m.tableName !== "string") {
         return discardCorrupt();
       }
+      if (m.isConcern !== undefined && typeof m.isConcern !== "boolean") {
+        return discardCorrupt();
+      }
       const fullMeta: IndexedClassMeta = {
         qualifiedName: m.qualifiedName,
         name: m.name,
@@ -504,6 +586,7 @@ export async function loadProjectSnapshot(
       };
       if (m.superclass !== undefined) fullMeta.superclass = m.superclass;
       if (m.tableName !== undefined) fullMeta.tableName = m.tableName;
+      if (m.isConcern === true) fullMeta.isConcern = true;
       classMetas.push(fullMeta);
     }
 
@@ -568,9 +651,19 @@ export async function loadProjectSnapshot(
     schemaTables = validatedSchema;
   }
 
+  let routesSnapshot: IndexedRoutesSnapshot | undefined;
+  if (snap.routes !== undefined || snap.routeFiles !== undefined) {
+    const validatedRoutes = validateRoutesSnapshot(snap.routes, snap.routeFiles);
+    if (!validatedRoutes) {
+      return discardCorrupt();
+    }
+    routesSnapshot = validatedRoutes;
+  }
+
   return {
     files: hydrated,
     ...(schemaTables ? { schemaTables } : {}),
+    ...(routesSnapshot ? { routesSnapshot } : {}),
   };
 }
 
@@ -583,7 +676,10 @@ export async function saveProjectSnapshot(
   storagePath: string,
   projectRoot: string,
   files: Record<string, DiskCacheFileEntry>,
-  options: SaveSnapshotOptions & { schemaTables?: IndexedSchemaSnapshot } = {}
+  options: SaveSnapshotOptions & {
+    schemaTables?: IndexedSchemaSnapshot;
+    routesSnapshot?: IndexedRoutesSnapshot;
+  } = {}
 ): Promise<boolean> {
   const snapshotPath = getIndexSnapshotPath(storagePath, projectRoot);
   const dir = path.dirname(snapshotPath);
@@ -597,6 +693,12 @@ export async function saveProjectSnapshot(
     projectRoot,
     files,
     ...(options.schemaTables ? { schemaTables: options.schemaTables } : {}),
+    ...(options.routesSnapshot
+      ? {
+          routes: options.routesSnapshot.routes,
+          routeFiles: options.routesSnapshot.routeFiles,
+        }
+      : {}),
   };
 
   try {

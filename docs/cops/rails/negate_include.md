@@ -21,3 +21,7 @@ if statuses.exclude?(order.status)
   retry_order
 end
 ```
+
+## Rails Version
+
+Requires **Rails `>= 3.1`** (`ActiveSupport` `Enumerable#exclude?` / `String#exclude?` was introduced in Rails 3.1). PrismCop automatically detects the project's Rails version from `AllCops.TargetRailsVersion` in `.prismcop.yml`/`.rubocop.yml`, `Gemfile.lock`, or `Gemfile` and skips this cop on Rails `< 3.1` and non-Rails Ruby projects.

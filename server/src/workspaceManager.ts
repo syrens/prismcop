@@ -28,7 +28,9 @@ import {
   loadWorkspaceConfig,
   normalizePathKey,
   normalizePosixPath,
+  parseRailsVersion,
   parseRubyVersion,
+  railsVersionToNumber,
 } from "./config.js";
 import { LintEngine } from "./engine.js";
 import {
@@ -48,6 +50,7 @@ import {
 import { findSymbolReferences } from "./navigation/references.js";
 import { prepareRenameSymbol, renameSymbol } from "./navigation/rename.js";
 import { resolveSymbolAtPosition } from "./navigation/resolver.js";
+import { isRailsRouteFile } from "./navigation/routesParser.js";
 import {
   type SymbolIndexSchedulerOptions,
   WorkspaceSymbolIndexManager,
@@ -393,10 +396,12 @@ export class WorkspaceManager {
     lintMode = false,
     railsOverride?: string | number | null
   ): WorkspaceConfig {
+    const railsParts = parseRailsVersion(railsOverride);
     return {
       targetRubyVersion:
         parseRubyVersion(settingsOverride) ?? DEFAULT_TARGET_RUBY_VERSION,
-      targetRailsVersion: parseRubyVersion(railsOverride),
+      targetRailsVersion: railsParts ? railsVersionToNumber(railsParts) : null,
+      targetRailsVersionParts: railsParts,
       excludePatterns: [],
       disabledRules: new Set<string>(),
       severityOverrides: new Map(),
@@ -732,7 +737,28 @@ export class WorkspaceManager {
     if (isVirtualUri(uri)) return;
     const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
-    if (!effectiveSettings.navigationEnabled || !workspaceRoot || excluded) {
+    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+      return;
+    }
+    const rel = normalizePosixPath(
+      computeRelativePath(workspaceRoot, filePath)
+    );
+    if (isRailsRouteFile(rel)) {
+      this.symbolIndex.markFileOpen(filePath);
+      await this.symbolIndex.updateOpenRoutesBuffer(
+        workspaceRoot,
+        filePath,
+        liveDoc.text,
+        config
+      );
+      void this.symbolIndex.ensureProjectIndexed(workspaceRoot, config, {
+        maxFiles: effectiveSettings.navigationMaxFiles,
+        indexTests: effectiveSettings.navigationIndexTests,
+        foreground: false,
+      });
+      return;
+    }
+    if (excluded) {
       return;
     }
     this.symbolIndex.markFileOpen(filePath);
@@ -771,8 +797,9 @@ export class WorkspaceManager {
     const rel = normalizePosixPath(
       computeRelativePath(workspaceRoot, filePath)
     );
-    const isSchemaFile = rel === "db/schema.rb";
-    if (excluded && !isSchemaFile) {
+    const isSpecialDiskFile =
+      rel === "db/schema.rb" || isRailsRouteFile(rel);
+    if (excluded && !isSpecialDiskFile) {
       return;
     }
     this.symbolIndex.markFileOpen(filePath);
@@ -811,16 +838,21 @@ export class WorkspaceManager {
     const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
     const projectRoot = this.resolveWorkspaceRoot(filePath);
     const rel = normalizePosixPath(computeRelativePath(projectRoot, filePath));
-    const isSchemaFile = rel === "db/schema.rb";
+    const isSpecialDiskFile =
+      rel === "db/schema.rb" || isRailsRouteFile(rel);
 
     if (
-      !isSchemaFile &&
+      !isSpecialDiskFile &&
       changeType !== FileChangeType.Deleted &&
       (isOpenDocument || this.symbolIndex.isFileOpen(filePath))
     ) {
       return;
     }
-    if (!isSchemaFile && changeType === FileChangeType.Deleted && isOpenDocument) {
+    if (
+      !isSpecialDiskFile &&
+      changeType === FileChangeType.Deleted &&
+      isOpenDocument
+    ) {
       return;
     }
 
@@ -860,18 +892,22 @@ export class WorkspaceManager {
     const enclosing = this.resolveEnclosingWorkspaceRoot(filePath);
     const projectRoot = this.resolveWorkspaceRoot(filePath);
     const rel = normalizePosixPath(computeRelativePath(projectRoot, filePath));
-    const isSchemaFile = rel === "db/schema.rb";
+    const isSpecialDiskFile =
+      rel === "db/schema.rb" || isRailsRouteFile(rel);
 
     if (changeType === FileChangeType.Deleted) {
-      if (isSchemaFile || !isOpenDocument) {
+      if (isSpecialDiskFile || !isOpenDocument) {
         this.symbolIndex.removeFile(projectRoot, filePath);
       }
       return;
     }
 
     // Keep open editor buffers authoritative over external disk watcher events,
-    // except `db/schema.rb` which Rails migrations rewrite directly on disk.
-    if (!isSchemaFile && (isOpenDocument || this.symbolIndex.isFileOpen(filePath))) {
+    // except `db/schema.rb` and `config/routes*.rb` which update metadata from disk.
+    if (
+      !isSpecialDiskFile &&
+      (isOpenDocument || this.symbolIndex.isFileOpen(filePath))
+    ) {
       return;
     }
 
@@ -884,7 +920,7 @@ export class WorkspaceManager {
       effectiveSettings.targetRailsVersion
     );
     await this.symbolIndex.indexFileFromDisk(projectRoot, filePath, config, {
-      skipIfOpen: !isSchemaFile,
+      skipIfOpen: !isSpecialDiskFile,
       skipIfUnchanged: false,
       indexTests: effectiveSettings.navigationIndexTests,
     });
@@ -1058,7 +1094,7 @@ export class WorkspaceManager {
     if (!resolved || resolved.matches.length === 0) return null;
 
     const top = resolved.matches[0]!;
-    if (top.schemaColumnMeta || top.isViewTarget) {
+    if (top.schemaColumnMeta || top.isViewTarget || top.routeMeta) {
       return buildHover(resolved.originRange, resolved.matches, undefined, {
         currentFilePath: filePath,
       });

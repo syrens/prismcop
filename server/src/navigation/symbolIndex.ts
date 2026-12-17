@@ -22,6 +22,10 @@ import {
   type SaveSnapshotOptions,
 } from "./diskCache.js";
 import { extractFileSymbols } from "./extractor.js";
+import {
+  isRailsRouteFile,
+  parseProjectRoutes,
+} from "./routesParser.js";
 import { parseSchemaFile } from "./schemaParser.js";
 import {
   DEFAULT_NAVIGATION_INDEX_TESTS,
@@ -29,6 +33,9 @@ import {
   filePathToUri,
   type IndexedClassMeta,
   type IndexedReference,
+  type IndexedRoute,
+  type IndexedRouteFileStat,
+  type IndexedRoutesSnapshot,
   type IndexedSchemaSnapshot,
   type IndexedSchemaTable,
   type IndexedSymbol,
@@ -179,11 +186,14 @@ export class ProjectSymbolIndex {
   readonly classesByQualifiedName = new Map<string, IndexedClassMeta[]>();
   readonly refsByName = new Map<string, IndexedReferenceEntry[]>();
   readonly schemaTablesByName = new Map<string, IndexedSchemaTable>();
+  readonly routesByHelper = new Map<string, IndexedRoute[]>();
   private readonly refsByFile = new Map<string, IndexedReference[]>();
   private readonly classMetaByFile = new Map<string, IndexedClassMeta[]>();
   private readonly filePathByKey = new Map<string, string>();
   private readonly diskEntries = new Map<string, DiskBackedFileRecord>();
   private schemaMeta?: { mtimeMs: number; size: number };
+  private routeFilesMeta: IndexedRouteFileStat[] = [];
+  private allRoutesList: IndexedRoute[] = [];
   private diskDirty = false;
 
   constructor(projectRoot: string) {
@@ -272,6 +282,50 @@ export class ProjectSymbolIndex {
     const had = this.schemaMeta !== undefined || this.schemaTablesByName.size > 0;
     this.schemaTablesByName.clear();
     this.schemaMeta = undefined;
+    if (had && markDirty) {
+      this.diskDirty = true;
+    }
+    return had;
+  }
+
+  getRouteFilesMeta(): readonly IndexedRouteFileStat[] {
+    return this.routeFilesMeta;
+  }
+
+  getRoutesForHelper(helperBase: string): readonly IndexedRoute[] {
+    return this.routesByHelper.get(helperBase) ?? [];
+  }
+
+  getRoutesSnapshot(): IndexedRoutesSnapshot | undefined {
+    if (this.routeFilesMeta.length === 0) return undefined;
+    return {
+      routeFiles: [...this.routeFilesMeta],
+      routes: [...this.allRoutesList],
+    };
+  }
+
+  setRoutes(
+    routes: readonly IndexedRoute[],
+    routeFiles: readonly IndexedRouteFileStat[],
+    markDirty = true
+  ): void {
+    this.routesByHelper.clear();
+    this.allRoutesList = [...routes];
+    this.routeFilesMeta = [...routeFiles];
+    for (const route of routes) {
+      addToMultiMap(this.routesByHelper, route.helperBase, route);
+    }
+    if (markDirty) {
+      this.diskDirty = true;
+    }
+  }
+
+  clearRoutes(markDirty = true): boolean {
+    const had =
+      this.routeFilesMeta.length > 0 || this.routesByHelper.size > 0;
+    this.routesByHelper.clear();
+    this.allRoutesList = [];
+    this.routeFilesMeta = [];
     if (had && markDirty) {
       this.diskDirty = true;
     }
@@ -370,7 +424,8 @@ export class ProjectSymbolIndex {
   hydrateFromDisk(
     entries: readonly HydratedDiskFileEntry[],
     openFileKeys: ReadonlySet<string>,
-    schemaTables?: IndexedSchemaSnapshot
+    schemaTables?: IndexedSchemaSnapshot,
+    routesSnapshot?: IndexedRoutesSnapshot
   ): void {
     for (const entry of entries) {
       const fileKey = normalizePathKey(entry.filePath);
@@ -394,6 +449,9 @@ export class ProjectSymbolIndex {
         schemaTables.size,
         false
       );
+    }
+    if (routesSnapshot) {
+      this.setRoutes(routesSnapshot.routes, routesSnapshot.routeFiles, false);
     }
   }
 
@@ -528,6 +586,9 @@ export class ProjectSymbolIndex {
     this.refsByFile.clear();
     this.schemaTablesByName.clear();
     this.schemaMeta = undefined;
+    this.routesByHelper.clear();
+    this.allRoutesList = [];
+    this.routeFilesMeta = [];
     this.classMetaByFile.clear();
     this.filePathByKey.clear();
     this.diskEntries.clear();
@@ -915,12 +976,49 @@ export class WorkspaceSymbolIndexManager {
   ): void {
     if (this.disposed) return;
     const index = this.getProjectIndex(projectRoot);
+    const canonicalFile = canonicalizePath(filePath);
+    const rel = normalizePosixPath(
+      computeRelativePath(index.projectRoot, canonicalFile)
+    );
+    // M2: Never pollute RAM `byFile`/`refsByName` with `db/schema.rb` or `config/routes*.rb`
+    if (rel === "db/schema.rb" || isRailsRouteFile(rel)) {
+      return;
+    }
     const { symbols, classMetas, references } = extractFileSymbols(
       parsed,
-      filePath,
+      canonicalFile,
       index.projectRoot
     );
-    index.updateFile(filePath, symbols, classMetas, references);
+    index.updateFile(canonicalFile, symbols, classMetas, references);
+  }
+
+  /**
+   * Refreshes RAM-only route helpers from an open/unsaved `config/routes*.rb`
+   * editor buffer without marking the disk snapshot dirty or polluting `byFile`.
+   */
+  async updateOpenRoutesBuffer(
+    projectRoot: string,
+    filePath: string,
+    sourceText: string,
+    config?: WorkspaceConfig
+  ): Promise<void> {
+    if (this.disposed) return;
+    const index = this.getProjectIndex(projectRoot);
+    const canonicalFile = canonicalizePath(filePath);
+    const fileKey = normalizePathKey(canonicalFile);
+    if (!this.openFileKeys.has(fileKey)) return;
+
+    const parsedSnapshot = await parseProjectRoutes(index.projectRoot, {
+      targetRubyVersion: config?.targetRubyVersion ?? 3.3,
+      readFileText: async (absPath: string) =>
+        normalizePathKey(absPath) === fileKey ? sourceText : undefined,
+    });
+    if (this.disposed || !this.openFileKeys.has(fileKey)) return;
+    if (!parsedSnapshot) return;
+
+    // Preserve disk `routeFilesMeta` and keep `markDirty = false` so unsaved
+    // edits stay strictly in RAM and never poison the disk cache.
+    index.setRoutes(parsedSnapshot.routes, index.getRouteFilesMeta(), false);
   }
 
   /**
@@ -942,6 +1040,16 @@ export class WorkspaceSymbolIndexManager {
     );
     if (rel === "db/schema.rb") {
       await this.reconcileSchemaFile(index, index.projectKey, undefined, config);
+      return;
+    }
+    if (isRailsRouteFile(rel)) {
+      await this.reconcileRoutesFiles(
+        index,
+        index.projectKey,
+        undefined,
+        config,
+        false
+      );
       return;
     }
 
@@ -1021,6 +1129,17 @@ export class WorkspaceSymbolIndexManager {
       );
     }
 
+    // `config/routes.rb` and `config/routes/**/*.rb` update route helpers immediately
+    if (isRailsRouteFile(rel)) {
+      return this.reconcileRoutesFiles(
+        index,
+        projectKey,
+        options.expectedGeneration,
+        config,
+        options.skipIfUnchanged ?? true
+      );
+    }
+
     if (shouldAbort()) return "skipped";
 
     if (config && isFileExcluded(canonicalFile, index.projectRoot, config)) {
@@ -1097,6 +1216,78 @@ export class WorkspaceSymbolIndexManager {
     }
   }
 
+  private async reconcileRoutesFiles(
+    index: ProjectSymbolIndex,
+    projectKey: string,
+    expectedGeneration: number | undefined,
+    config?: WorkspaceConfig,
+    skipIfUnchanged = true
+  ): Promise<"parsed" | "unchanged" | "skipped" | "removed"> {
+    const cancelled = (): boolean =>
+      this.disposed ||
+      (expectedGeneration !== undefined &&
+        this.isCancelled(projectKey, expectedGeneration));
+
+    if (cancelled()) return "skipped";
+
+    const cachedFiles = index.getRouteFilesMeta();
+    if (skipIfUnchanged && cachedFiles.length > 0) {
+      let allMatch = true;
+      for (const rf of cachedFiles) {
+        const abs = path.resolve(
+          index.projectRoot,
+          ...normalizePosixPath(rf.relativePath).split("/")
+        );
+        const isMissingSentinel = rf.mtimeMs === -1 && rf.size === -1;
+        try {
+          const s = await stat(abs);
+          if (cancelled()) return "skipped";
+          if (isMissingSentinel) {
+            if (s.isFile()) {
+              allMatch = false;
+              break;
+            }
+            continue;
+          }
+          if (
+            !s.isFile() ||
+            Math.abs(rf.mtimeMs - s.mtimeMs) >= 1 ||
+            rf.size !== s.size
+          ) {
+            allMatch = false;
+            break;
+          }
+        } catch {
+          if (isMissingSentinel) {
+            continue;
+          }
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        return "unchanged";
+      }
+    }
+
+    const parsedSnapshot = await parseProjectRoutes(index.projectRoot, {
+      targetRubyVersion: config?.targetRubyVersion ?? 3.3,
+    });
+    if (cancelled()) return "skipped";
+
+    if (!parsedSnapshot) {
+      if (index.clearRoutes(true)) {
+        this.scheduleDiskFlush(projectKey);
+        return "removed";
+      }
+      return "skipped";
+    }
+
+    index.setRoutes(parsedSnapshot.routes, parsedSnapshot.routeFiles, true);
+    this.scheduleDiskFlush(projectKey);
+    return "parsed";
+  }
+
   removeFile(projectRoot: string, filePath: string): void {
     const key = normalizePathKey(projectRoot);
     const index = this.projects.get(key);
@@ -1107,6 +1298,17 @@ export class WorkspaceSymbolIndexManager {
       if (rel === "db/schema.rb") {
         if (index.clearSchemaTables(true)) {
           this.scheduleDiskFlush(key);
+        }
+        return;
+      }
+      if (isRailsRouteFile(rel)) {
+        if (rel === "config/routes.rb") {
+          if (index.clearRoutes(true)) {
+            this.scheduleDiskFlush(key);
+          }
+        } else {
+          // Drawn route file deleted -> force re-parse from main `config/routes.rb`
+          void this.reconcileRoutesFiles(index, key, undefined, undefined, false);
         }
         return;
       }
@@ -1277,14 +1479,15 @@ export class WorkspaceSymbolIndexManager {
           const rel = normalizePosixPath(
             computeRelativePath(projectRoot, ev.filePath)
           );
-          const isSchemaFile = rel === "db/schema.rb";
+          const isSpecialDiskFile =
+            rel === "db/schema.rb" || isRailsRouteFile(rel);
           if (ev.changeType === FileChangeType.Deleted) {
-            if (isSchemaFile || !this.openFileKeys.has(fileKey)) {
+            if (isSpecialDiskFile || !this.openFileKeys.has(fileKey)) {
               this.removeFile(projectRoot, ev.filePath);
             }
-          } else if (isSchemaFile || !this.openFileKeys.has(fileKey)) {
+          } else if (isSpecialDiskFile || !this.openFileKeys.has(fileKey)) {
             await this.indexFileFromDisk(projectRoot, ev.filePath, ev.config, {
-              skipIfOpen: !isSchemaFile,
+              skipIfOpen: !isSpecialDiskFile,
               skipIfUnchanged: false,
               indexTests: ev.indexTests,
             });
@@ -1424,7 +1627,8 @@ export class WorkspaceSymbolIndexManager {
             index.hydrateFromDisk(
               validEntries,
               this.openFileKeys,
-              snapshot.schemaTables
+              snapshot.schemaTables,
+              snapshot.routesSnapshot
             );
             if (prunedOnLoad) {
               index.markDiskDirty();
@@ -1439,9 +1643,11 @@ export class WorkspaceSymbolIndexManager {
           markReady();
         }
 
-        // 1b. Reconcile `<projectRoot>/db/schema.rb` for Rails column navigation
-        //     (explicitly indexed even though db/schema.rb stays excluded from linting)
+        // 1b. Reconcile `<projectRoot>/db/schema.rb` and `<projectRoot>/config/routes.rb`
+        //     (explicitly indexed even if excluded from linting)
         await this.reconcileSchemaFile(index, key, generation, config);
+        if (this.isCancelled(key, generation)) return;
+        await this.reconcileRoutesFiles(index, key, generation, config);
         if (this.isCancelled(key, generation)) return;
 
         // 2. Collect workspace `.rb` files (priority ordered: app/ & lib/ first)
@@ -1599,6 +1805,7 @@ export class WorkspaceSymbolIndexManager {
       // mutations during write re-mark dirty. Restore dirty flag on write failure (H1).
       const files = index.serializeDiskEntries();
       const schemaTables = index.getSchemaSnapshot();
+      const routesSnapshot = index.getRoutesSnapshot();
       index.markDiskClean();
       const written = await saveProjectSnapshot(
         storage,
@@ -1607,6 +1814,7 @@ export class WorkspaceSymbolIndexManager {
         {
           ...this.saveSnapshotOptions,
           ...(schemaTables ? { schemaTables } : {}),
+          ...(routesSnapshot ? { routesSnapshot } : {}),
         }
       );
       if (!written) {
@@ -1831,7 +2039,8 @@ export class WorkspaceSymbolIndexManager {
             continue;
           }
           const absFile = canonicalizePath(entryPath);
-          const rel = computeRelativePath(projectRoot, absFile);
+          const rel = normalizePosixPath(computeRelativePath(projectRoot, absFile));
+          if (rel === "db/schema.rb" || isRailsRouteFile(rel)) continue;
           if (isSkippedTestFile(rel, indexTests)) continue;
           const fileKey = normalizePathKey(absFile);
           if (seenFiles.has(fileKey)) continue;
@@ -1859,7 +2068,8 @@ export class WorkspaceSymbolIndexManager {
               continue;
             }
             const absFile = canonicalizePath(entryPath);
-            const rel = computeRelativePath(projectRoot, absFile);
+            const rel = normalizePosixPath(computeRelativePath(projectRoot, absFile));
+            if (rel === "db/schema.rb" || isRailsRouteFile(rel)) continue;
             if (isSkippedTestFile(rel, indexTests)) continue;
             const fileKey = normalizePathKey(absFile);
             if (seenFiles.has(fileKey)) continue;

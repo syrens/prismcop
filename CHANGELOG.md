@@ -2,6 +2,35 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.5] - 2026-12-18
+
+### Added
+
+- **Rails `config/routes.rb` Route Helper Navigation (`server/src/navigation/routesParser.ts`, `diskCache.ts`, `symbolIndex.ts`, `resolver.ts`, `providers.ts`, `references.ts`, `rename.ts`, `workspaceManager.ts`):**
+  - Parses `<projectRoot>/config/routes.rb` and static `draw(:name)` / `draw("admin/billing")` files strictly inside `<projectRoot>/config/routes/**/*.rb` (canonical path boundary check, cycle guard, max depth `5`) using `@ruby/prism` WASM—supporting `resources`/`resource` (`only:`, `except:`, `as:`, `path:`, `controller:`, `module:`, `param:`, nested resources, `member`/`collection`), HTTP verb routes (`get`, `post`, `put`, `patch`, `delete`, `match`, `root`, hash-rocket `=>`, `"ctrl#action"` shorthand, `to:`, `controller:`+`action:`, `as:`, `on:`), `namespace`, `scope`, and `constraints`.
+  - **Go to Definition (`F12` / `Cmd + Click`):** Jumps from `*_path` / `*_url` helpers directly to the route DSL line in `config/routes.rb` (or drawn route file), giving precedence to explicit local Ruby methods with the same name.
+  - **Hover:** Displays the route helper signature, HTTP verb(s) and URL pattern, clickable controller action link (`[\`Admin::OrdersController#edit\`](...)` when indexed), route file link, and `*PrismCop*` footer.
+  - **Find All References (`Shift + F12`) & Safe Rename Guard (`F2`):** Searches `refsByName` for both `<helperBase>_path` and `<helperBase>_url` (plus route declaration when `includeDeclaration` is enabled), and safely rejects `F2` rename on generated route helpers.
+  - **Disk Cache `schemaVersion: 3` & Live Refresh:** Persists compact `routes` and `routeFiles` with strict validation and `stat`-only warm-boot reconciliation; refreshes live when `config/routes.rb` or `config/routes/**/*.rb` is saved, modified, or deleted (even if open or excluded from linting).
+- **`ActiveSupport::Concern` Indexing & Transitive MRO Resolution (`extractor.ts`, `resolver.ts`, `references.ts`, `diskCache.ts`):**
+  - Detects `extend ActiveSupport::Concern` / `extend ::ActiveSupport::Concern` and extracts `class_methods do ... end` and classic `module ClassMethods ... end` as singleton methods mixed into including classes.
+  - Extracts `included do ... end` DSL declarations (`scope`, `has_many`, `belongs_to`, `has_one`, `attr_*`, `delegate`, `before_action`, `validate`) and nested `include OtherConcern` chains with cycle-guarded transitive MRO resolution and `isClassRelated` Find All References support.
+- **Interactive Status Bar Quick-Pick Menu (`client/src/extension.ts`, `package.json`):**
+  - Clicking `PrismCop: ✓` / `PrismCop: ⚠ N` in the Status Bar runs **`PrismCop: Menu`** (`prismcop.showMenu`) with one-click actions for Safe Auto-Fix, Toggle Lint Mode (live `ON`/`OFF`), Toggle Code Navigation (live `ON`/`OFF`), Rebuild Symbol Index, Restart Language Server, Open Settings, and Show Output Log.
+- **3 New High-Signal Mentorship Cops (65 Total Cops across 11 Departments):**
+  - **`Rails/WhereNot`:** Flags simple SQL negation in `.where(...)` (`IS NOT NULL` with safe auto-fix to `.where.not(col: nil)`; `!= ?`/`<> ?` with unsafe auto-fix to `.where.not(col: val)`) + guide (`docs/cops/rails/where_not.md`).
+  - **`Rails/DuplicateAssociation`:** Flags duplicate `has_many`/`has_one`/`belongs_to`/`has_and_belongs_to_many` declarations in Rails models (isolating nested classes) + guide (`docs/cops/rails/duplicate_association.md`).
+  - **`Lint/DuplicateBranch`:** Flags identical non-empty `if`/`elsif`/`else` and `case`/`when`/`else` bodies (ignoring whitespace/comment differences, skipping regex backreferences) + guide (`docs/cops/lint/duplicate_branch.md`).
+
+### Fixed
+
+- **Rails Version Gating & Cached Lockfile/Gemfile Detection (`config.ts`, `engine.ts`, `server/src/rules/rails/`):**
+  - Added `(mtimeMs, size)`-cached `{ major, minor }` Rails version detection (`resolveTargetRailsVersionParts`) parsing `AllCops.TargetRailsVersion`, exact 4-space `GEM` → `specs:` entries in `Gemfile.lock` (`rails` → `activerecord` → `railties`), and pinned `Gemfile` constraints (ignoring comments and open-ended ranges).
+  - Gated `Rails/FindBy` (`>= 4.0` + Rails context), `Rails/WhereNot` (`>= 4.0`), `Rails/NegateInclude` (`>= 3.1`), `Rails/Pluck` (`>= 3.2`), and `Rails/SaveBang` `.update!` (`>= 4.0`) so legacy Rails `3.x` apps (e.g., Rails `3.2`) never receive suggestions for APIs that raise `NoMethodError`.
+- **Hover Formatting & UTF-16 Truncation Polish (`providers.ts`, `extractor.ts`):**
+  - Updated YARD `@param`/`@option` formatting to wrap `*args`, `**opts`, `&block`, and `keyword:` parameter names cleanly inside backticks without stray CommonMark italic emphasis.
+  - Guarded single-line 320-char hover source preview truncation against slicing between UTF-16 high/low surrogate pairs (e.g., emojis).
+
 ## [0.3.4] - 2026-12-13
 
 ### Improved

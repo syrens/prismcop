@@ -1,6 +1,11 @@
 import type { Node } from "@ruby/prism";
 import type { DiagnosticSeverity } from "vscode-languageserver/node";
 
+export interface RailsVersion {
+  major: number;
+  minor: number;
+}
+
 export interface ByteSpan {
   startOffset: number;
   endOffset: number;
@@ -40,6 +45,7 @@ export interface LintContext {
   workspaceRoot?: string;
   targetRubyVersion: number; // e.g., 2.1, 2.6, 3.0, 3.2, 3.4
   targetRailsVersion?: number | null; // e.g., 3.2, 5.2, 7.1, 8.0
+  targetRailsVersionParts?: RailsVersion | null;
   ancestors: readonly Node[];
   report: (offense: LintOffense) => void;
   nodeText: (node: {
@@ -55,8 +61,8 @@ export interface LintRule {
   docSlug?: string;
   minRubyVersion?: number;
   maxRubyVersion?: number;
-  minRailsVersion?: number;
-  maxRailsVersion?: number;
+  minRailsVersion?: number | RailsVersion;
+  maxRailsVersion?: number | RailsVersion;
   defaultInclude?: readonly string[];
   defaultExclude?: readonly string[];
   nodeTypes: string[]; // Prism AST node names, e.g., ["CallNode"]
@@ -67,6 +73,7 @@ export interface LintRule {
 export interface WorkspaceConfig {
   targetRubyVersion: number;
   targetRailsVersion?: number | null;
+  targetRailsVersionParts?: RailsVersion | null;
   excludePatterns: string[];
   excludeRegexps?: RegExp[];
   disabledRules: Set<string>;

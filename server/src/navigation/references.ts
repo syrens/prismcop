@@ -791,57 +791,118 @@ function dedupeAndSortRanges(ranges: readonly Range[]): Range[] {
   return out;
 }
 
-export function isClassRelated(
-  hintClass: string,
-  targetContainer: string,
+function resolveHierarchyEdgeNames(
+  rawEdge: string,
+  enclosingQName: string,
   index: ProjectSymbolIndex
-): boolean {
-  const cleanHint = hintClass.replace(/^::/, "");
-  const cleanTarget = targetContainer.replace(/^::/, "");
-  if (!cleanHint || !cleanTarget) return true;
-  if (cleanHint === cleanTarget) return true;
-  if (cleanTarget.endsWith(`::${cleanHint}`) || cleanHint.endsWith(`::${cleanTarget}`)) {
-    return true;
+): string[] {
+  const rootAnchored = rawEdge.startsWith("::");
+  const cleanEdge = rootAnchored ? rawEdge.slice(2) : rawEdge;
+  if (!cleanEdge) return [];
+  if (rootAnchored) return [cleanEdge];
+
+  const nsSegments = enclosingQName.split("::").filter((s) => s.length > 0);
+  for (let depth = nsSegments.length; depth >= 0; depth--) {
+    const prefix = nsSegments.slice(0, depth).join("::");
+    const candidate = prefix ? `${prefix}::${cleanEdge}` : cleanEdge;
+    if (index.classesByQualifiedName.has(candidate)) {
+      return [candidate];
+    }
   }
 
-  // Check if `hintClass` exists in projectIndex; if unknown, don't filter aggressively
-  const hintMetas =
-    index.classesByQualifiedName.get(cleanHint) ??
-    index.classesByName.get(cleanHint.split("::").pop() ?? "") ??
-    [];
-  if (hintMetas.length === 0) return true;
+  return [cleanEdge];
+}
 
-  // Walk superclass / mixins of hintClass to see if targetContainer is an ancestor/mixin
+function isAncestorOrMixinOf(
+  startQNames: readonly string[],
+  targetQName: string,
+  index: ProjectSymbolIndex
+): boolean {
   const visited = new Set<string>();
-  const queue = hintMetas.map((m) => m.qualifiedName);
-  let depth = 0;
-  while (queue.length > 0 && depth < 16) {
-    depth++;
+  const queue = [...startQNames];
+  let steps = 0;
+
+  while (queue.length > 0 && steps < 32) {
+    steps++;
     const cur = queue.shift()!;
     if (visited.has(cur)) continue;
     visited.add(cur);
-    if (cur === cleanTarget) return true;
+    if (cur === targetQName) return true;
+
     const metas = index.classesByQualifiedName.get(cur) ?? [];
     for (const m of metas) {
       if (m.superclass) {
-        const sup = m.superclass.replace(/^::/, "");
-        if (sup === cleanTarget) return true;
-        queue.push(sup);
+        for (const sup of resolveHierarchyEdgeNames(m.superclass, cur, index)) {
+          if (sup === targetQName) return true;
+          if (!visited.has(sup)) queue.push(sup);
+        }
       }
       for (const mix of [...m.includes, ...m.extends, ...m.prepends]) {
-        const cleanMix = mix.replace(/^::/, "");
-        if (cleanMix === cleanTarget || cleanTarget.endsWith(`::${cleanMix}`)) {
-          return true;
+        for (const resolvedMix of resolveHierarchyEdgeNames(mix, cur, index)) {
+          if (resolvedMix === targetQName) return true;
+          if (!visited.has(resolvedMix)) queue.push(resolvedMix);
         }
-        queue.push(cleanMix);
       }
     }
   }
 
-  // Also check reverse (targetContainer inherits from hintClass)
-  const targetMetas = index.classesByQualifiedName.get(cleanTarget) ?? [];
-  for (const m of targetMetas) {
-    if (m.superclass && m.superclass.replace(/^::/, "") === cleanHint) {
+  return false;
+}
+
+export function isClassRelated(
+  hintClass: string,
+  targetContainer: string,
+  index: ProjectSymbolIndex,
+  namespaceContext?: string
+): boolean {
+  const rootAnchored = hintClass.startsWith("::");
+  const cleanHint = rootAnchored ? hintClass.slice(2) : hintClass;
+  const cleanTarget = targetContainer.replace(/^::/, "");
+  if (!cleanHint || !cleanTarget) return true;
+  if (cleanHint === cleanTarget && !namespaceContext) return true;
+
+  // VL2: Resolve relative `receiverHint` lexically within `namespaceContext` first
+  // (e.g., `Order.new` inside `module Billing` -> `Billing::Order` even when top-level `Order` exists).
+  let hintQNames: string[] | undefined;
+  if (!rootAnchored && namespaceContext) {
+    const lexCandidates = resolveHierarchyEdgeNames(
+      cleanHint,
+      namespaceContext,
+      index
+    );
+    const knownLex = lexCandidates.filter((c) =>
+      index.classesByQualifiedName.has(c)
+    );
+    if (knownLex.length > 0) {
+      hintQNames = knownLex;
+      if (hintQNames.includes(cleanTarget)) return true;
+    }
+  }
+
+  if (!hintQNames) {
+    if (cleanHint === cleanTarget) return true;
+    // Resolve exact qualified classes first; only fall back to short-name lookup
+    // when `cleanHint` is an unqualified name not present at top-level.
+    const exactHintMetas = index.classesByQualifiedName.get(cleanHint);
+    if (exactHintMetas && exactHintMetas.length > 0) {
+      hintQNames = [cleanHint];
+    } else if (!cleanHint.includes("::")) {
+      const shortMetas = index.classesByName.get(cleanHint) ?? [];
+      if (shortMetas.length === 0) return true; // Unknown external class
+      hintQNames = [...new Set(shortMetas.map((m) => m.qualifiedName))];
+      if (hintQNames.includes(cleanTarget)) return true;
+    } else {
+      // Qualified hint not indexed in project -> don't filter aggressively
+      return true;
+    }
+  }
+
+  // Symmetric transitive hierarchy/mixin check (covers subclasses and ActiveSupport::Concerns)
+  if (isAncestorOrMixinOf(hintQNames, cleanTarget, index)) {
+    return true;
+  }
+  for (const hq of hintQNames) {
+    if (isAncestorOrMixinOf([cleanTarget], hq, index)) {
       return true;
     }
   }
@@ -1018,6 +1079,49 @@ export async function findSymbolReferences(
   if (!resolved || resolved.matches.length === 0) return [];
 
   const target = resolved.matches[0]!;
+
+  // Rails route helper references: find both `<helperBase>_path` and `<helperBase>_url`
+  if (target.routeMeta) {
+    const helperBase = target.routeMeta.helperBase;
+    const collected: Array<{
+      relativePath: string;
+      uri: string;
+      range: Range;
+    }> = [];
+
+    if (options.includeDeclaration) {
+      for (const decl of resolved.matches) {
+        if (!isPathInside(decl.filePath, projectRoot)) continue;
+        collected.push({
+          relativePath: decl.relativePath,
+          uri: decl.uri,
+          range: decl.selectionRange,
+        });
+      }
+    }
+
+    for (const helperName of [`${helperBase}_path`, `${helperBase}_url`]) {
+      const refEntries = projectIndex.refsByName.get(helperName) ?? [];
+      for (const entry of refEntries) {
+        if (!isPathInside(entry.filePath, projectRoot)) continue;
+        if (entry.ref.kind === "constant") continue;
+        collected.push({
+          relativePath: entry.relativePath,
+          uri: entry.uri,
+          range: {
+            start: { line: entry.ref.line, character: entry.ref.character },
+            end: {
+              line: entry.ref.line,
+              character: entry.ref.character + entry.ref.length,
+            },
+          },
+        });
+      }
+    }
+
+    return finalizeLocations(collected, options.maxResults);
+  }
+
   // Do not run project-wide call search for synthetic schema/view targets
   if (
     target.relativePath === "db/schema.rb" ||
@@ -1098,7 +1202,12 @@ export function collectProjectSymbolReferenceLocations(
         if (
           !ref.receiverHint ||
           ref.receiverHint === "self" ||
-          !isClassRelated(ref.receiverHint, target.containerName, projectIndex)
+          !isClassRelated(
+            ref.receiverHint,
+            target.containerName,
+            projectIndex,
+            ref.namespaceContext
+          )
         ) {
           if (
             !(
@@ -1114,7 +1223,12 @@ export function collectProjectSymbolReferenceLocations(
         // (`other.tier_rank`) originating inside the same class/hierarchy (H2).
         if (ref.receiverHint && ref.receiverHint !== "self") {
           if (
-            !isClassRelated(ref.receiverHint, target.containerName, projectIndex)
+            !isClassRelated(
+              ref.receiverHint,
+              target.containerName,
+              projectIndex,
+              ref.namespaceContext
+            )
           ) {
             continue;
           }
@@ -1141,7 +1255,12 @@ export function collectProjectSymbolReferenceLocations(
         ref.receiverHint &&
         ref.receiverHint !== "self" &&
         target.containerName &&
-        !isClassRelated(ref.receiverHint, target.containerName, projectIndex)
+        !isClassRelated(
+          ref.receiverHint,
+          target.containerName,
+          projectIndex,
+          ref.namespaceContext
+        )
       ) {
         continue;
       }

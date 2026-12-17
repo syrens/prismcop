@@ -1,4 +1,5 @@
 import { DiagnosticSeverity } from "vscode-languageserver/node";
+import { isRailsContext } from "../../config.js";
 import type { FixEdit, LintRule } from "../../types.js";
 
 const TARGET_METHODS = new Set(["first", "take"]);
@@ -31,8 +32,10 @@ export const findByRule: LintRule = {
     "Flags `.where(...).first` and `.where(...).take` in favor of `.find_by(...)` with a safe auto-fix.",
   defaultSeverity: DiagnosticSeverity.Information,
   docSlug: "rails/find_by",
+  minRailsVersion: { major: 4, minor: 0 },
   nodeTypes: ["CallNode"],
   check(node, ctx) {
+    if (!isRailsContext(ctx)) return;
     if (!TARGET_METHODS.has(node.name)) return;
     if (node.arguments_ !== null || node.block !== null) return;
     if (!node.callOperatorLoc) return;

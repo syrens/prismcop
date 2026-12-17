@@ -177,6 +177,7 @@ export const pluckRule: LintRule = {
     "Flags `.map(&:attr)`, `.collect(&:attr)`, `.map { |x| x.attr }`, and `.map { |x| x[:col] }` on ActiveRecord relations in favor of `.pluck`.",
   defaultSeverity: DiagnosticSeverity.Information,
   docSlug: "rails/pluck",
+  minRailsVersion: { major: 3, minor: 2 },
   nodeTypes: ["CallNode"],
   check(node, ctx) {
     if (node.name !== "map" && node.name !== "collect") return;
