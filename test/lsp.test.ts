@@ -686,4 +686,182 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
 
     dispose();
   });
+
+  it("handles end-to-end LSP route helper Definition/Hover/References and ActiveSupport::Concern method jumps (v0.3.5)", async () => {
+    process.env["PRISMCOP_TEST_NO_AUTOSTART"] = "1";
+    const root = createTempDir("prismcop-lsp-v035-");
+    writeFileSync(path.join(root, "Gemfile"), 'gem "rails", "~> 7.1"\n', "utf8");
+    mkdirSync(path.join(root, "config"), { recursive: true });
+    mkdirSync(path.join(root, "app/controllers"), { recursive: true });
+    mkdirSync(path.join(root, "app/models/concerns"), { recursive: true });
+
+    const routesAbs = path.join(root, "config/routes.rb");
+    const ctrlAbs = path.join(root, "app/controllers/orders_controller.rb");
+    const concernAbs = path.join(root, "app/models/concerns/exportable.rb");
+    const modelAbs = path.join(root, "app/models/order.rb");
+
+    writeFileSync(
+      routesAbs,
+      [
+        "Rails.application.routes.draw do",
+        "  resources :orders, only: [:index, :show]",
+        "end",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    writeFileSync(
+      concernAbs,
+      [
+        "module Exportable",
+        "  extend ActiveSupport::Concern",
+        "  class_methods do",
+        "    # Exports all records.",
+        "    def export_csv",
+        "      []",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    writeFileSync(
+      modelAbs,
+      ["class Order < ApplicationRecord", "  include Exportable", "end", ""].join(
+        "\n"
+      ),
+      "utf8"
+    );
+    const ctrlText = [
+      "class OrdersController < ApplicationController",
+      "  def index",
+      "    Order.export_csv",
+      "    redirect_to orders_path",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    writeFileSync(ctrlAbs, ctrlText, "utf8");
+
+    const folderUri = pathToFileURL(root).href;
+    const routesUri = pathToFileURL(routesAbs).href;
+    const ctrlUri = pathToFileURL(ctrlAbs).href;
+    const concernUri = pathToFileURL(concernAbs).href;
+
+    const openDocs = new Map<string, TextDocument>();
+    const openListeners: Array<(e: { document: TextDocument }) => void> = [];
+    let initHandler: ((p: InitializeParams) => InitializeResult) | undefined;
+    let initializedHandler: (() => Promise<void> | void) | undefined;
+    let definitionHandler:
+      | ((p: DefinitionParams) => Promise<LocationLink[] | null>)
+      | undefined;
+    let hoverHandler: ((p: HoverParams) => Promise<Hover | null>) | undefined;
+    let referencesHandler:
+      | ((p: ReferenceParams) => Promise<Location[]>)
+      | undefined;
+
+    const mockDocuments = {
+      get: (uri: string) => openDocs.get(uri),
+      all: () => [...openDocs.values()],
+      onDidOpen: (cb: (e: { document: TextDocument }) => void) => {
+        openListeners.push(cb);
+      },
+      onDidChangeContent: () => {},
+      onDidClose: () => {},
+    } as unknown as TextDocuments<TextDocument>;
+
+    const mockConnection = {
+      onInitialize: (cb: (p: InitializeParams) => InitializeResult) => {
+        initHandler = cb;
+      },
+      onInitialized: (cb: () => Promise<void> | void) => {
+        initializedHandler = cb;
+      },
+      onDidChangeConfiguration: () => {},
+      onDidChangeWatchedFiles: () => {},
+      onCodeAction: () => {},
+      onDocumentSymbol: () => {},
+      onDefinition: (
+        cb: (p: DefinitionParams) => Promise<LocationLink[] | null>
+      ) => {
+        definitionHandler = cb;
+      },
+      onHover: (cb: (p: HoverParams) => Promise<Hover | null>) => {
+        hoverHandler = cb;
+      },
+      onReferences: (cb: (p: ReferenceParams) => Promise<Location[]>) => {
+        referencesHandler = cb;
+      },
+      onPrepareRename: () => {},
+      onRenameRequest: () => {},
+      onWorkspaceSymbol: () => {},
+      onRequest: () => {},
+      onShutdown: () => {},
+      sendDiagnostics: () => {},
+      window: { showErrorMessage: () => {}, showWarningMessage: () => {} },
+      console: { error: () => {} },
+      workspace: {
+        onDidChangeWorkspaceFolders: () => {},
+        getWorkspaceFolders: async () => [],
+        getConfiguration: async () => ({}),
+      },
+    } as unknown as Connection;
+
+    const { dispose } = registerServerHandlers(mockConnection, mockDocuments, {
+      debounceMs: 0,
+    });
+    initHandler!({
+      processId: null,
+      rootUri: folderUri,
+      capabilities: {
+        workspace: { configuration: true, workspaceFolders: true },
+      },
+      workspaceFolders: [{ uri: folderUri, name: "rails-app" }],
+    });
+    await initializedHandler!();
+
+    const doc = TextDocument.create(ctrlUri, "ruby", 1, ctrlText);
+    openDocs.set(ctrlUri, doc);
+    for (const l of openListeners) l({ document: doc });
+
+    // 1. Concern `class_methods` Definition (`Order.export_csv` line 2, char 12)
+    const concernDefs = await definitionHandler!({
+      textDocument: { uri: ctrlUri },
+      position: { line: 2, character: 12 },
+    });
+    expect(concernDefs).toHaveLength(1);
+    expect(concernDefs![0]!.targetUri).toBe(concernUri);
+    expect(concernDefs![0]!.targetRange.start.line).toBe(4);
+
+    // 2. Route helper Definition (`orders_path` line 3, char 18)
+    const routeDefs = await definitionHandler!({
+      textDocument: { uri: ctrlUri },
+      position: { line: 3, character: 18 },
+    });
+    expect(routeDefs).toHaveLength(1);
+    expect(routeDefs![0]!.targetUri).toBe(routesUri);
+    expect(routeDefs![0]!.targetRange.start.line).toBe(1);
+
+    // 3. Route helper Hover (`orders_path` shows GET /orders + clickable OrdersController#index + *PrismCop*)
+    const routeHover = await hoverHandler!({
+      textDocument: { uri: ctrlUri },
+      position: { line: 3, character: 18 },
+    });
+    const routeHoverMd = (routeHover!.contents as { value: string }).value;
+    expect(routeHoverMd).toContain("orders_path # => GET /orders");
+    expect(routeHoverMd).toContain("OrdersController#index");
+    expect(routeHoverMd).toContain("· *PrismCop*");
+
+    // 4. Route helper References (`orders_path` finds caller + routes declaration)
+    const routeRefs = await referencesHandler!({
+      textDocument: { uri: ctrlUri },
+      position: { line: 3, character: 18 },
+      context: { includeDeclaration: true },
+    });
+    expect(routeRefs.some((r) => r.uri === ctrlUri)).toBe(true);
+    expect(routeRefs.some((r) => r.uri === routesUri)).toBe(true);
+
+    dispose();
+  });
 });

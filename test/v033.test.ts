@@ -537,7 +537,7 @@ describe("v0.3.3 Section 4: Rails db/schema.rb Column Awareness & schemaVersion 
       schemaTables?: { tables: Array<{ tableName: string }> };
     };
     expect(rawSnap.schemaVersion).toBe(INDEX_CACHE_SCHEMA_VERSION);
-    expect(rawSnap.schemaVersion).toBe(2);
+    expect(rawSnap.schemaVersion).toBe(3);
     expect(rawSnap.prismcopVersion).toBe(INDEX_CACHE_PRISMCOP_VERSION);
     expect(rawSnap.schemaTables?.tables.map((t) => t.tableName).sort()).toEqual([
       "legacy_accounts",
@@ -668,8 +668,8 @@ describe("v0.3.3 Section 5: Rails Controller -> View & Partial Navigation", () =
 });
 
 describe("v0.3.3 Section 6: Three New Mentorship Cops (62 Total Cops)", () => {
-  it("registers 61 AST/layout rules (+ Lint/Syntax = 62 total cops)", () => {
-    expect(ALL_RULES).toHaveLength(61);
+  it("registers 64 AST/layout rules (+ Lint/Syntax = 65 total cops)", () => {
+    expect(ALL_RULES).toHaveLength(64);
   });
 
   it("Rails/FindBy flags .where(...).first/.take with safe auto-fix and skips .order(...) chains", async () => {
@@ -1034,7 +1034,7 @@ describe("v0.3.3 Adversarial Code Review Regressions (H1-H4, M1-M5, L1-L2)", () 
     writeFileSync(
       snapPath,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: INDEX_CACHE_SCHEMA_VERSION,
         prismcopVersion: INDEX_CACHE_PRISMCOP_VERSION,
         projectRoot: repo,
         files: {
@@ -1055,7 +1055,7 @@ describe("v0.3.3 Adversarial Code Review Regressions (H1-H4, M1-M5, L1-L2)", () 
     writeFileSync(
       snapPath,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: INDEX_CACHE_SCHEMA_VERSION,
         prismcopVersion: INDEX_CACHE_PRISMCOP_VERSION,
         projectRoot: repo,
         files: {},

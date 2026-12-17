@@ -42,7 +42,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.StatusBarAlignment.Right,
     100
   );
-  statusBarItem.command = "workbench.actions.view.problems";
+  statusBarItem.command = "prismcop.showMenu";
+  statusBarItem.tooltip = "PrismCop — Click for quick actions";
   context.subscriptions.push(statusBarItem);
 
   const updateStatusBar = (): void => {
@@ -59,7 +60,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const count = diagnostics.length;
     if (count === 0) {
       statusBarItem.text = "PrismCop: ✓";
-      statusBarItem.tooltip = "PrismCop: No offenses detected";
+      statusBarItem.tooltip =
+        "PrismCop: No offenses detected — Click for quick actions";
     } else {
       let errors = 0;
       let warnings = 0;
@@ -76,7 +78,7 @@ export function activate(context: vscode.ExtensionContext): void {
         parts.push(`${warnings} warning${warnings === 1 ? "" : "s"}`);
       if (infos > 0)
         parts.push(`${infos} convention${infos === 1 ? "" : "s"}`);
-      statusBarItem.tooltip = `PrismCop: ${parts.join(", ")} (click to open Problems)`;
+      statusBarItem.tooltip = `PrismCop: ${parts.join(", ")} — Click for quick actions`;
     }
 
     statusBarItem.show();
@@ -245,6 +247,162 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
   context.subscriptions.push(rebuildIndexCommand);
+
+  const showMenuCommand = vscode.commands.registerCommand(
+    "prismcop.showMenu",
+    async () => {
+      const activeUri = vscode.window.activeTextEditor?.document.uri;
+      const cfg = vscode.workspace.getConfiguration("prismcop", activeUri);
+      const lintMode = cfg.get<boolean>("lintMode", false);
+      const navEnabled = cfg.get<boolean>("navigation.enabled", true);
+
+      interface MenuPickItem extends vscode.QuickPickItem {
+        actionId:
+          | "fixAll"
+          | "toggleLintMode"
+          | "toggleNavigation"
+          | "rebuildIndex"
+          | "restartServer"
+          | "openSettings"
+          | "showOutput";
+      }
+
+      const items: MenuPickItem[] = [
+        {
+          label: "$(sparkle) Run Safe Auto-Fix on Current File",
+          description: "source.fixAll",
+          actionId: "fixAll",
+        },
+        {
+          label: `$(filter) Toggle Lint Mode (Currently: ${lintMode ? "ON" : "OFF"})`,
+          description: lintMode
+            ? "Lint/* + Security/* only"
+            : "Full 65-cop suite",
+          actionId: "toggleLintMode",
+        },
+        {
+          label: `$(compass) Toggle Code Navigation (Currently: ${navEnabled ? "ON" : "OFF"})`,
+          description: navEnabled
+            ? "Definition, Hover, References, Rename"
+            : "Disabled (dual-LSP mode)",
+          actionId: "toggleNavigation",
+        },
+        {
+          label: "$(database) Rebuild Symbol Index",
+          description: "Clear disk cache and re-index workspace",
+          actionId: "rebuildIndex",
+        },
+        {
+          label: "$(refresh) Restart Language Server",
+          description: "Restart PrismCop LSP process",
+          actionId: "restartServer",
+        },
+        {
+          label: "$(gear) Open PrismCop Settings",
+          description: "@ext:syrens.prismcop",
+          actionId: "openSettings",
+        },
+        {
+          label: "$(output) Show PrismCop Output Log",
+          description: "Inspect LSP logs and timing",
+          actionId: "showOutput",
+        },
+      ];
+
+      const picked = await vscode.window.showQuickPick(items, {
+        title: "PrismCop Quick Actions",
+        placeHolder: "Select a PrismCop action...",
+      });
+      if (!picked) return;
+
+      const resolveConfigTarget = (
+        settingKey: string
+      ): vscode.ConfigurationTarget => {
+        const inspected = cfg.inspect<boolean>(settingKey);
+        const hasFolder =
+          activeUri !== undefined &&
+          vscode.workspace.getWorkspaceFolder(activeUri) !== undefined;
+        if (inspected?.workspaceFolderValue !== undefined && hasFolder) {
+          return vscode.ConfigurationTarget.WorkspaceFolder;
+        }
+        if (
+          inspected?.workspaceValue !== undefined ||
+          (vscode.workspace.workspaceFolders &&
+            vscode.workspace.workspaceFolders.length > 0)
+        ) {
+          return vscode.ConfigurationTarget.Workspace;
+        }
+        return vscode.ConfigurationTarget.Global;
+      };
+
+      switch (picked.actionId) {
+        case "fixAll": {
+          const editor = vscode.window.activeTextEditor;
+          if (!editor || editor.document.languageId !== "ruby") {
+            void vscode.window.showWarningMessage(
+              "PrismCop: Open a Ruby file to run Safe Auto-Fix."
+            );
+            break;
+          }
+          await vscode.commands.executeCommand("editor.action.sourceAction", {
+            kind: "source.fixAll",
+            apply: "first",
+          });
+          break;
+        }
+        case "toggleLintMode":
+          try {
+            await cfg.update(
+              "lintMode",
+              !lintMode,
+              resolveConfigTarget("lintMode")
+            );
+            void vscode.window.showInformationMessage(
+              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 65-cop suite)"}.`
+            );
+          } catch (err: unknown) {
+            const detail = err instanceof Error ? err.message : String(err);
+            void vscode.window.showErrorMessage(
+              `PrismCop: Failed to update lintMode setting: ${detail}`
+            );
+          }
+          break;
+        case "toggleNavigation":
+          try {
+            await cfg.update(
+              "navigation.enabled",
+              !navEnabled,
+              resolveConfigTarget("navigation.enabled")
+            );
+            void vscode.window.showInformationMessage(
+              `PrismCop: Code Navigation ${!navEnabled ? "enabled" : "disabled"}.`
+            );
+          } catch (err: unknown) {
+            const detail = err instanceof Error ? err.message : String(err);
+            void vscode.window.showErrorMessage(
+              `PrismCop: Failed to update navigation.enabled setting: ${detail}`
+            );
+          }
+          break;
+        case "rebuildIndex":
+          await vscode.commands.executeCommand("prismcop.rebuildIndex");
+          break;
+        case "restartServer":
+          await vscode.commands.executeCommand("prismcop.restartServer");
+          break;
+        case "openSettings":
+          await vscode.commands.executeCommand(
+            "workbench.action.openSettings",
+            "@ext:syrens.prismcop"
+          );
+          break;
+        case "showOutput":
+          outputChannel.show(true);
+          break;
+      }
+    }
+  );
+  context.subscriptions.push(showMenuCommand);
 }
 
 export function deactivate(): Thenable<void> | undefined {

@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -34,7 +34,8 @@
   "activationEvents": [
     "onLanguage:ruby",
     "onCommand:prismcop.restartServer",
-    "onCommand:prismcop.rebuildIndex"
+    "onCommand:prismcop.rebuildIndex",
+    "onCommand:prismcop.showMenu"
   ],
   "main": "./dist/client/extension.js",
   "bin": {
@@ -50,6 +51,11 @@
       {
         "command": "prismcop.rebuildIndex",
         "title": "Rebuild Symbol Index",
+        "category": "PrismCop"
+      },
+      {
+        "command": "prismcop.showMenu",
+        "title": "Menu",
         "category": "PrismCop"
       }
     ],

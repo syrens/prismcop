@@ -3,7 +3,7 @@ import path from "node:path";
 import yaml from "js-yaml";
 import { minimatch } from "minimatch";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
-import type { WorkspaceConfig } from "./types.js";
+import type { RailsVersion, WorkspaceConfig } from "./types.js";
 
 export const DEFAULT_TARGET_RUBY_VERSION = 3.3;
 
@@ -39,6 +39,92 @@ const CASE_INSENSITIVE_FS =
   process.platform === "darwin" || process.platform === "win32";
 
 const warnedConfigPaths = new Set<string>();
+
+interface CachedRailsFileEntry {
+  mtimeMs: number;
+  size: number;
+  version: RailsVersion | null;
+}
+
+const railsVersionFileCache = new Map<string, CachedRailsFileEntry>();
+
+export function clearRailsVersionCacheForTests(): void {
+  railsVersionFileCache.clear();
+}
+
+export function parseRailsVersion(
+  raw: string | number | RailsVersion | null | undefined
+): RailsVersion | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "object") {
+    if (
+      Number.isInteger(raw.major) &&
+      raw.major >= 0 &&
+      Number.isInteger(raw.minor) &&
+      raw.minor >= 0
+    ) {
+      return { major: raw.major, minor: raw.minor };
+    }
+    return null;
+  }
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    const str = String(raw);
+    const parts = str.split(".");
+    const major = Number.parseInt(parts[0] ?? "", 10);
+    const minor = parts.length > 1 ? Number.parseInt(parts[1] ?? "0", 10) : 0;
+    if (Number.isNaN(major) || Number.isNaN(minor) || major < 0 || minor < 0) {
+      return null;
+    }
+    return { major, minor };
+  }
+  const cleaned = raw.replace(/^\uFEFF/, "").trim();
+  if (!cleaned) return null;
+  const m = cleaned.match(/^(\d+)(?:\.(\d+))?(?:\.[0-9a-zA-Z.-]*)?$/);
+  if (!m) return null;
+  const major = Number.parseInt(m[1]!, 10);
+  const minor = m[2] !== undefined ? Number.parseInt(m[2], 10) : 0;
+  if (Number.isNaN(major) || Number.isNaN(minor) || major < 0 || minor < 0) {
+    return null;
+  }
+  return { major, minor };
+}
+
+export function compareRailsVersions(a: RailsVersion, b: RailsVersion): number {
+  if (a.major !== b.major) return a.major - b.major;
+  return a.minor - b.minor;
+}
+
+export function railsVersionToNumber(v: RailsVersion): number {
+  return Number(`${v.major}.${v.minor}`);
+}
+
+export function isRailsVersionAtLeast(
+  version: RailsVersion | number | null | undefined,
+  min: RailsVersion
+): boolean {
+  const parsed = parseRailsVersion(version);
+  if (!parsed) return true;
+  return compareRailsVersions(parsed, min) >= 0;
+}
+
+export function isRailsContext(ctx: {
+  relativePath: string;
+  targetRailsVersion?: number | null;
+  targetRailsVersionParts?: RailsVersion | null;
+}): boolean {
+  if (
+    ctx.targetRailsVersionParts !== null &&
+    ctx.targetRailsVersionParts !== undefined
+  ) {
+    return true;
+  }
+  if (ctx.targetRailsVersion !== null && ctx.targetRailsVersion !== undefined) {
+    return true;
+  }
+  const rel = normalizePosixPath(ctx.relativePath).replace(/^\.\//, "");
+  return rel.startsWith("app/");
+}
 
 export interface LoadWorkspaceConfigOptions {
   fallbackRoot?: string;
@@ -887,62 +973,166 @@ function readFilesRubyVersionInDir(dir: string): number | null {
   return null;
 }
 
-function readGemfileLockRailsVersion(workspaceRoot: string): number | null {
-  const content = safeReadFile(path.join(workspaceRoot, "Gemfile.lock"));
-  if (!content) return null;
+const GEMFILE_LOCK_RAILS_SPEC_RE =
+  /^    (rails|activerecord|railties) \((\d+)\.(\d+)(?:\.[^)]*)?\)$/;
 
-  // Match pinned spec versions in GEM -> specs: (e.g. `    rails (7.1.3.2)`)
-  for (const gemName of ["rails", "railties", "activerecord"]) {
-    const match = content.match(
-      new RegExp(`^[ \\t]{4}${gemName} \\(([^)\\r\\n]+)\\)`, "m")
-    );
-    if (match?.[1]) {
-      const parsed = parseRubyVersion(match[1]);
-      if (parsed !== null) return parsed;
+const GEMFILE_RAILS_GEM_RE =
+  /^gem(?:\s+|\s*\(\s*)["'](rails|activerecord|railties)["']\s*,\s*["']([^"']+)["']/;
+
+const GEMFILE_PINNED_VERSION_RE =
+  /^(?:=\s*|~>\s*)?(\d+)\.(\d+)(?:\.[0-9a-zA-Z.-]*)?$/;
+
+function parseGemfileLockRailsVersionText(content: string): RailsVersion | null {
+  const found = new Map<"rails" | "activerecord" | "railties", RailsVersion>();
+  let inGemSection = false;
+  let inSpecs = false;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (rawLine.length > 0 && !rawLine.startsWith(" ") && !rawLine.startsWith("\t")) {
+      inGemSection = rawLine.trim() === "GEM";
+      inSpecs = false;
+      continue;
+    }
+    if (!inGemSection) continue;
+    if (rawLine === "  specs:") {
+      inSpecs = true;
+      continue;
+    }
+    if (/^  \S/.test(rawLine)) {
+      inSpecs = false;
+      continue;
+    }
+    if (!inSpecs) continue;
+
+    const match = rawLine.match(GEMFILE_LOCK_RAILS_SPEC_RE);
+    if (!match) continue;
+    const gemName = match[1] as "rails" | "activerecord" | "railties";
+    if (!found.has(gemName)) {
+      found.set(gemName, {
+        major: Number.parseInt(match[2]!, 10),
+        minor: Number.parseInt(match[3]!, 10),
+      });
     }
   }
-  return null;
+
+  return found.get("rails") ?? found.get("activerecord") ?? found.get("railties") ?? null;
 }
 
-function readGemfileRailsVersion(workspaceRoot: string): number | null {
-  const content = safeReadFile(path.join(workspaceRoot, "Gemfile"));
-  if (!content) return null;
+function parseGemfileRailsVersionText(content: string): RailsVersion | null {
+  const found = new Map<"rails" | "activerecord" | "railties", RailsVersion>();
 
-  for (const line of content.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("#")) continue;
-    const match = trimmed.match(
-      /^gem(?:\s+|\s*\(\s*)["'](?:rails|railties|activerecord)["']\s*,\s*["']([^"']+)["']/
-    );
-    if (match?.[1]) {
-      const parsed = parseRubyVersion(match[1]);
-      if (parsed !== null) return parsed;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = trimmed.match(GEMFILE_RAILS_GEM_RE);
+    if (!match) continue;
+    const gemName = match[1] as "rails" | "activerecord" | "railties";
+    const constraint = match[2]!.trim();
+    const verMatch = constraint.match(GEMFILE_PINNED_VERSION_RE);
+    if (!verMatch) continue;
+    if (!found.has(gemName)) {
+      found.set(gemName, {
+        major: Number.parseInt(verMatch[1]!, 10),
+        minor: Number.parseInt(verMatch[2]!, 10),
+      });
     }
   }
-  return null;
+
+  return found.get("rails") ?? found.get("activerecord") ?? found.get("railties") ?? null;
 }
 
-function readFilesRailsVersionInDir(dir: string): number | null {
+function readCachedRailsVersionFile(
+  filePath: string,
+  parser: (content: string) => RailsVersion | null
+): RailsVersion | null {
+  const cacheKey = normalizePathKey(filePath);
+  let stats;
+  try {
+    stats = statSync(filePath);
+  } catch {
+    railsVersionFileCache.delete(cacheKey);
+    return null;
+  }
+  if (!stats.isFile()) {
+    railsVersionFileCache.delete(cacheKey);
+    return null;
+  }
+
+  const cached = railsVersionFileCache.get(cacheKey);
+  if (
+    cached &&
+    cached.mtimeMs === stats.mtimeMs &&
+    cached.size === stats.size
+  ) {
+    return cached.version;
+  }
+
+  const content = safeReadFile(filePath);
+  const version = content ? parser(content) : null;
+  railsVersionFileCache.set(cacheKey, {
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    version,
+  });
+  return version;
+}
+
+function readGemfileLockRailsVersion(workspaceRoot: string): RailsVersion | null {
+  return readCachedRailsVersionFile(
+    path.join(workspaceRoot, "Gemfile.lock"),
+    parseGemfileLockRailsVersionText
+  );
+}
+
+function readGemfileRailsVersion(workspaceRoot: string): RailsVersion | null {
+  return readCachedRailsVersionFile(
+    path.join(workspaceRoot, "Gemfile"),
+    parseGemfileRailsVersionText
+  );
+}
+
+function readFilesRailsVersionInDir(dir: string): RailsVersion | null {
   const fromLock = readGemfileLockRailsVersion(dir);
   if (fromLock !== null) return fromLock;
   return readGemfileRailsVersion(dir);
 }
 
+function extractYamlTargetRailsVersion(
+  rubocop: Record<string, unknown> | null | undefined
+): RailsVersion | null {
+  if (!rubocop) return null;
+  const allCops = rubocop["AllCops"];
+  if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
+    const target = (allCops as Record<string, unknown>)["TargetRailsVersion"];
+    if (typeof target === "string" || typeof target === "number") {
+      const parsed = parseRailsVersion(target);
+      if (parsed !== null) return parsed;
+    }
+  }
+  const topTarget = rubocop["TargetRailsVersion"];
+  if (typeof topTarget === "string" || typeof topTarget === "number") {
+    const parsed = parseRailsVersion(topTarget);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
 /**
- * Resolves TargetRailsVersion (`3.2` through `8.x`) in priority order:
+ * Resolves TargetRailsVersion as `{ major, minor }` in priority order:
  * 1. Explicit setting / CLI override (`targetRailsVersion`)
  * 2. `.prismcop.yml` / `.rubocop.yml` -> `AllCops.TargetRailsVersion`
- * 3. `Gemfile.lock` (`rails` / `railties` / `activerecord`) -> `Gemfile`
- * 4. Optional parent fallback root
+ * 3. `Gemfile.lock` `GEM -> specs:` (`rails` -> `activerecord` -> `railties`)
+ * 4. `Gemfile` pinned constraints (`rails` -> `activerecord` -> `railties`)
+ * 5. Optional parent fallback root
  * Returns `null` when no Rails version can be detected.
  */
-export function resolveTargetRailsVersion(
+export function resolveTargetRailsVersionParts(
   workspaceRoot: string,
-  settingsOverride?: string | number | null,
+  settingsOverride?: string | number | RailsVersion | null,
   parsedRubocop?: Record<string, unknown> | null,
   fallbackRoot?: string
-): number | null {
-  const fromSetting = parseRubyVersion(settingsOverride);
+): RailsVersion | null {
+  const fromSetting = parseRailsVersion(settingsOverride);
   if (fromSetting !== null) return fromSetting;
 
   let rubocop = parsedRubocop;
@@ -950,16 +1140,8 @@ export function resolveTargetRailsVersion(
     rubocop = parseRubocopYaml(workspaceRoot).parsed;
   }
 
-  if (rubocop) {
-    const allCops = rubocop["AllCops"];
-    if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
-      const target = (allCops as Record<string, unknown>)["TargetRailsVersion"];
-      if (typeof target === "string" || typeof target === "number") {
-        const fromRubocop = parseRubyVersion(target);
-        if (fromRubocop !== null) return fromRubocop;
-      }
-    }
-  }
+  const fromRubocop = extractYamlTargetRailsVersion(rubocop);
+  if (fromRubocop !== null) return fromRubocop;
 
   const fromRootFiles = readFilesRailsVersionInDir(workspaceRoot);
   if (fromRootFiles !== null) return fromRootFiles;
@@ -969,23 +1151,31 @@ export function resolveTargetRailsVersion(
     normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
   ) {
     const parentRubocop = parseRubocopYaml(fallbackRoot).parsed;
-    if (parentRubocop) {
-      const allCops = parentRubocop["AllCops"];
-      if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
-        const target = (allCops as Record<string, unknown>)[
-          "TargetRailsVersion"
-        ];
-        if (typeof target === "string" || typeof target === "number") {
-          const v = parseRubyVersion(target);
-          if (v !== null) return v;
-        }
-      }
-    }
+    const fromParentRubocop = extractYamlTargetRailsVersion(parentRubocop);
+    if (fromParentRubocop !== null) return fromParentRubocop;
     const fromFallbackFiles = readFilesRailsVersionInDir(fallbackRoot);
     if (fromFallbackFiles !== null) return fromFallbackFiles;
   }
 
   return null;
+}
+
+/**
+ * Resolves TargetRailsVersion (`3.2` through `8.x`) as a numeric shorthand.
+ */
+export function resolveTargetRailsVersion(
+  workspaceRoot: string,
+  settingsOverride?: string | number | null,
+  parsedRubocop?: Record<string, unknown> | null,
+  fallbackRoot?: string
+): number | null {
+  const parts = resolveTargetRailsVersionParts(
+    workspaceRoot,
+    settingsOverride,
+    parsedRubocop,
+    fallbackRoot
+  );
+  return parts ? railsVersionToNumber(parts) : null;
 }
 
 function mapRubocopSeverity(raw: unknown): DiagnosticSeverity | null {
@@ -1125,12 +1315,15 @@ export function loadWorkspaceConfig(
     fallbackRubyVersion,
     options?.fallbackRoot
   );
-  const targetRailsVersion = resolveTargetRailsVersion(
+  const targetRailsVersionParts = resolveTargetRailsVersionParts(
     workspaceRoot,
     options?.targetRailsVersion,
     rubocop,
     options?.fallbackRoot
   );
+  const targetRailsVersion = targetRailsVersionParts
+    ? railsVersionToNumber(targetRailsVersionParts)
+    : null;
 
   const excludePatterns: string[] = [];
   const excludeRegexps: RegExp[] = [];
@@ -1186,6 +1379,7 @@ export function loadWorkspaceConfig(
   return {
     targetRubyVersion,
     targetRailsVersion,
+    targetRailsVersionParts,
     excludePatterns,
     excludeRegexps,
     disabledRules,

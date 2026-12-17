@@ -1,4 +1,5 @@
 import { DiagnosticSeverity } from "vscode-languageserver/node";
+import { isRailsContext } from "../../config.js";
 import type { LintRule } from "../../types.js";
 
 export const negateIncludeRule: LintRule = {
@@ -7,15 +8,11 @@ export const negateIncludeRule: LintRule = {
     "Flags `!collection.include?(item)` in favor of `collection.exclude?(item)` on Rails projects.",
   defaultSeverity: DiagnosticSeverity.Information,
   docSlug: "rails/negate_include",
+  minRailsVersion: { major: 3, minor: 1 },
   nodeTypes: ["CallNode"],
   check(node, ctx) {
     // Only apply on Rails projects (detected TargetRailsVersion or files under `app/`)
-    const rel = ctx.relativePath.replace(/\\/g, "/").replace(/^\.\//, "");
-    const isRailsContext =
-      (ctx.targetRailsVersion !== null &&
-        ctx.targetRailsVersion !== undefined) ||
-      rel.startsWith("app/");
-    if (!isRailsContext) return;
+    if (!isRailsContext(ctx)) return;
 
     // Unary `!expr` or `not expr` (no explicit dot call operator)
     if (node.name !== "!" || node.callOperatorLoc !== null) return;

@@ -321,8 +321,15 @@ export function extractSourcePreview(
         used += sep + line.length;
       } else {
         if (kept.length === 0) {
-          const remaining = Math.max(1, budget);
-          kept.push(line.slice(0, remaining).trimEnd());
+          let cut = Math.max(1, budget);
+          if (cut < line.length) {
+            const hi = line.charCodeAt(cut - 1);
+            const lo = line.charCodeAt(cut);
+            if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
+              cut = Math.max(1, cut - 1);
+            }
+          }
+          kept.push(line.slice(0, cut).trimEnd());
         }
         break;
       }
@@ -331,6 +338,33 @@ export function extractSourcePreview(
   }
 
   return result.trim().length > 0 ? result : undefined;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function moduleBodyExtendsConcern(body: any, mapper: SourceMapper): boolean {
+  if (!body) return false;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const stmts: any[] =
+    body.constructor?.name === "StatementsNode" && Array.isArray(body.body)
+      ? body.body
+      : [body];
+  for (const stmt of stmts) {
+    if (stmt?.constructor?.name !== "CallNode") continue;
+    if (stmt.receiver !== null || stmt.name !== "extend") continue;
+    const args: unknown[] = Array.isArray(stmt.arguments_?.arguments_)
+      ? stmt.arguments_.arguments_
+      : [];
+    for (const arg of args) {
+      const mixinName = readConstantPathText(arg, mapper);
+      if (
+        mixinName === "ActiveSupport::Concern" ||
+        mixinName === "::ActiveSupport::Concern"
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -505,11 +539,15 @@ export function extractFileSymbols(
           : `class ${rawPath}`
         : `module ${rawPath}`;
 
+      const isConcernModule =
+        !isClass && moduleBodyExtendsConcern(decl.body, mapper);
+
       const meta: IndexedClassMeta = {
         qualifiedName,
         name,
         kind: isClass ? "class" : "module",
         ...(superclass ? { superclass } : {}),
+        ...(isConcernModule ? { isConcern: true } : {}),
         includes: [],
         extends: [],
         prepends: [],
@@ -534,13 +572,29 @@ export function extractFileSymbols(
       pushSymbol(sym);
 
       if (decl.body) {
-        walk(decl.body, {
-          namespaceSegments: fullSegments,
-          visibility: "public",
-          inSingletonClass: false,
-          classMeta: meta,
-          classSymbol: sym,
-        });
+        // Inside an `ActiveSupport::Concern` module, classic `module ClassMethods`
+        // methods are mixed in as singleton methods on including classes.
+        if (
+          !isClass &&
+          rawPath === "ClassMethods" &&
+          scope.classMeta?.isConcern === true
+        ) {
+          walk(decl.body, {
+            namespaceSegments: scope.namespaceSegments,
+            visibility: "public",
+            inSingletonClass: true,
+            classMeta: scope.classMeta,
+            classSymbol: scope.classSymbol,
+          });
+        } else {
+          walk(decl.body, {
+            namespaceSegments: fullSegments,
+            visibility: "public",
+            inSingletonClass: false,
+            classMeta: meta,
+            classSymbol: sym,
+          });
+        }
       }
       return;
     }
@@ -814,6 +868,12 @@ export function extractFileSymbols(
             scope.classMeta.includes.push(mixinName);
           } else if (callName === "extend") {
             scope.classMeta.extends.push(mixinName);
+            if (
+              mixinName === "ActiveSupport::Concern" ||
+              mixinName === "::ActiveSupport::Concern"
+            ) {
+              scope.classMeta.isConcern = true;
+            }
           } else if (callName === "prepend") {
             scope.classMeta.prepends.push(mixinName);
           }
@@ -823,6 +883,28 @@ export function extractFileSymbols(
               scope.classSymbol.mixins.push(mixinName);
             }
           }
+        }
+        return;
+      }
+
+      // 2b. `ActiveSupport::Concern` blocks (`class_methods do ... end` and `included do ... end`)
+      if (
+        (callName === "class_methods" || callName === "included") &&
+        scope.classMeta &&
+        call.block?.constructor?.name === "BlockNode" &&
+        call.block.body
+      ) {
+        if (callName === "class_methods") {
+          walk(call.block.body, {
+            ...scope,
+            inSingletonClass: true,
+            visibility: "public",
+          });
+        } else {
+          walk(call.block.body, {
+            ...scope,
+            visibility: "public",
+          });
         }
         return;
       }
@@ -1044,6 +1126,7 @@ function collectFileReferences(
     namespaces: string[];
     localTypes: Map<string, string>;
     ivarTypes: Map<string, string>;
+    inConcern: boolean;
   }
 
   const pushRef = (
@@ -1094,10 +1177,19 @@ function collectFileReferences(
         : [...ctx.namespaces, ...segments];
 
       if (decl.body) {
+        const isConcernClassMethods =
+          type === "ModuleNode" &&
+          rawPath === "ClassMethods" &&
+          ctx.inConcern;
+        const isConcernMod =
+          type === "ModuleNode" &&
+          !isConcernClassMethods &&
+          moduleBodyExtendsConcern(decl.body, mapper);
         walkRef(decl.body, {
-          namespaces: nextNs,
+          namespaces: isConcernClassMethods ? ctx.namespaces : nextNs,
           localTypes: new Map(),
           ivarTypes: new Map(),
+          inConcern: isConcernMod,
         });
       }
       return;
@@ -1117,6 +1209,7 @@ function collectFileReferences(
           namespaces: ctx.namespaces,
           localTypes: new Map(),
           ivarTypes: ctx.ivarTypes,
+          inConcern: ctx.inConcern,
         });
       }
       return;
@@ -1267,12 +1360,20 @@ function collectFileReferences(
             receiverHint = ctx.ivarTypes.get(call.receiver.name);
           }
         }
+        const callNsCtx =
+          enclosingClass &&
+          (!receiverHint ||
+            (!receiverHint.startsWith("::") &&
+              receiverHint !== "self" &&
+              receiverHint !== enclosingClass))
+            ? enclosingClass
+            : undefined;
         pushRef(
           callName,
           "call",
           call.messageLoc,
           receiverHint,
-          !receiverHint && enclosingClass ? enclosingClass : undefined
+          callNsCtx
         );
       }
 
@@ -1347,12 +1448,20 @@ function collectFileReferences(
             receiverHint = ctx.ivarTypes.get(call.receiver.name);
           }
         }
+        const callNsCtx =
+          enclosingClass &&
+          (!receiverHint ||
+            (!receiverHint.startsWith("::") &&
+              receiverHint !== "self" &&
+              receiverHint !== enclosingClass))
+            ? enclosingClass
+            : undefined;
         pushRef(
           readName,
           "call",
           call.messageLoc,
           receiverHint,
-          !receiverHint && enclosingClass ? enclosingClass : undefined
+          callNsCtx
         );
       }
 
@@ -1373,6 +1482,7 @@ function collectFileReferences(
     namespaces: [],
     localTypes: new Map(),
     ivarTypes: new Map(),
+    inConcern: false,
   });
 
   return refs;

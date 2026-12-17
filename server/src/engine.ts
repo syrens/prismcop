@@ -2,10 +2,12 @@ import path from "node:path";
 import type { Node } from "@ruby/prism";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
 import {
+  compareRailsVersions,
   computeRelativePath,
   isRuleExcludedForFile,
   isWindowsDrivePath,
   normalizePosixPath,
+  parseRailsVersion,
 } from "./config.js";
 import { parseDirectives } from "./directives.js";
 import {
@@ -78,21 +80,22 @@ export function isRuleActive(
     ) {
       return false;
     }
-    if (
-      config.targetRailsVersion !== undefined &&
-      config.targetRailsVersion !== null
-    ) {
-      if (
-        rule.minRailsVersion !== undefined &&
-        config.targetRailsVersion < rule.minRailsVersion
-      ) {
-        return false;
+    const effectiveRailsVersion =
+      config.targetRailsVersionParts !== undefined
+        ? config.targetRailsVersionParts
+        : parseRailsVersion(config.targetRailsVersion);
+    if (effectiveRailsVersion !== null) {
+      if (rule.minRailsVersion !== undefined) {
+        const minVer = parseRailsVersion(rule.minRailsVersion);
+        if (minVer && compareRailsVersions(effectiveRailsVersion, minVer) < 0) {
+          return false;
+        }
       }
-      if (
-        rule.maxRailsVersion !== undefined &&
-        config.targetRailsVersion > rule.maxRailsVersion
-      ) {
-        return false;
+      if (rule.maxRailsVersion !== undefined) {
+        const maxVer = parseRailsVersion(rule.maxRailsVersion);
+        if (maxVer && compareRailsVersions(effectiveRailsVersion, maxVer) > 0) {
+          return false;
+        }
       }
     }
   }
@@ -236,6 +239,11 @@ export class LintEngine {
     const rawOffenses: LintOffense[] = [];
     const ancestors: Node[] = [];
 
+    const effectiveRailsVersion =
+      config.targetRailsVersionParts !== undefined
+        ? config.targetRailsVersionParts
+        : parseRailsVersion(config.targetRailsVersion);
+
     const context: LintContext = {
       source: parsed.source,
       buffer: parsed.buffer,
@@ -245,6 +253,7 @@ export class LintEngine {
       workspaceRoot,
       targetRubyVersion: config.targetRubyVersion,
       targetRailsVersion: config.targetRailsVersion,
+      targetRailsVersionParts: effectiveRailsVersion,
       ancestors,
       report: (offense: LintOffense) => {
         const department = getDepartment(offense.code);

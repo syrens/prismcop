@@ -1,5 +1,6 @@
 import type { Node } from "@ruby/prism";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
+import { isRailsVersionAtLeast } from "../../config.js";
 import type { LintRule } from "../../types.js";
 import { isVoidStatementContext } from "./arHelpers.js";
 
@@ -151,7 +152,18 @@ export const saveBangRule: LintRule = {
     if (node.receiver === null) return;
     if (node.block !== null) return;
     if (!SAVE_METHODS.has(node.name)) return;
-    if (node.name === "update" && node.arguments_ === null) return;
+    if (node.name === "update") {
+      if (node.arguments_ === null) return;
+      // ActiveRecord `update!` was added in Rails 4.0 (Rails 3.x used `update_attributes!`)
+      if (
+        !isRailsVersionAtLeast(
+          ctx.targetRailsVersionParts ?? ctx.targetRailsVersion,
+          { major: 4, minor: 0 }
+        )
+      ) {
+        return;
+      }
+    }
     if (!node.messageLoc) return;
     if (isExcludedReceiver(node.receiver)) return;
     if (isInsidePredicateDef(ctx.ancestors)) return;

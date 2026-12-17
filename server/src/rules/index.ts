@@ -9,6 +9,7 @@ import { squigglyHeredocRule } from "./syntax_compat/squigglyHeredoc.js";
 
 import { assignmentInConditionRule } from "./lint/assignmentInCondition.js";
 import { debuggerRule } from "./lint/debugger.js";
+import { duplicateBranchRule } from "./lint/duplicateBranch.js";
 import { duplicateHashKeyRule } from "./lint/duplicateHashKey.js";
 import { duplicateMethodsRule } from "./lint/duplicateMethods.js";
 import { emptyEnsureRule } from "./lint/emptyEnsure.js";
@@ -24,6 +25,7 @@ import { uselessAssignmentRule } from "./lint/uselessAssignment.js";
 import { voidRule } from "./lint/void.js";
 
 import { railsBlankRule } from "./rails/blank.js";
+import { duplicateAssociationRule } from "./rails/duplicateAssociation.js";
 import { enumHashRule } from "./rails/enumHash.js";
 import { environmentVariableAccessRule } from "./rails/environmentVariableAccess.js";
 import { findByRule } from "./rails/findBy.js";
@@ -41,6 +43,7 @@ import { saveBangRule } from "./rails/saveBang.js";
 import { skipsModelValidationsRule } from "./rails/skipsModelValidations.js";
 import { timeZoneRule } from "./rails/timeZone.js";
 import { whereExistsRule } from "./rails/whereExists.js";
+import { whereNotRule } from "./rails/whereNot.js";
 
 import { evalRule } from "./security/eval.js";
 import { marshalLoadRule } from "./security/marshalLoad.js";
@@ -85,6 +88,7 @@ export const SYNTAX_COMPAT_RULES: readonly LintRule[] = [
 export const LINT_RULES: readonly LintRule[] = [
   debuggerRule,
   assignmentInConditionRule,
+  duplicateBranchRule,
   duplicateHashKeyRule,
   duplicateMethodsRule,
   emptyEnsureRule,
@@ -109,6 +113,8 @@ export const RAILS_RULES: readonly LintRule[] = [
   negateIncludeRule,
   pluckRule,
   whereExistsRule,
+  whereNotRule,
+  duplicateAssociationRule,
   httpPositionalArgumentsRule,
   httpStatusRule,
   saveBangRule,

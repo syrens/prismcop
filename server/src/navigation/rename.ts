@@ -173,10 +173,11 @@ export function prepareRenameSymbol(
   const target = resolved.matches[0]!;
   if (!isPathInside(target.filePath, projectRoot)) return null;
 
-  // Reject schema columns and view files
+  // Reject schema columns, view files, and generated Rails route helpers
   if (
     target.relativePath === "db/schema.rb" ||
-    target.relativePath.startsWith("app/views/")
+    target.relativePath.startsWith("app/views/") ||
+    target.routeMeta !== undefined
   ) {
     return null;
   }
@@ -209,8 +210,8 @@ export function prepareRenameSymbol(
       return null;
     }
 
-    // M2: Reject if any related class/hierarchy defines a same-named callable with
-    // non-private visibility or a conflicting kind (e.g., public `def self.foo` vs `private def foo`)
+    // M2 + H1: Reject if any related class/hierarchy/concern defines a same-named
+    // callable on a distinct container, with non-private visibility, or with a conflicting kind
     const allCallablesWithName = (projectIndex.byName.get(name) ?? []).filter(
       (s) =>
         s.kind === "method" ||
@@ -224,7 +225,11 @@ export function prepareRenameSymbol(
       if (!isClassRelated(s.containerName, target.containerName, projectIndex)) {
         return false;
       }
-      return s.visibility !== "private" || s.kind !== target.kind;
+      return (
+        s.containerName !== target.containerName ||
+        s.visibility !== "private" ||
+        s.kind !== target.kind
+      );
     });
     if (hasRelatedCollision) {
       return null;
