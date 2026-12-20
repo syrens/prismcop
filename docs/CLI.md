@@ -63,7 +63,7 @@ cat app/models/user.rb | prismcop --stdin app/models/user.rb
 | `[paths...]`             | —     | Default: `.`                                        | Files or directories to scan (`.rb`, `.rake`, `Gemfile`, `Rakefile`, `.ru`, `.gemspec`).                          |
 | `--format`               | `-f`  | `text` \| `json` \| `github` (default: `text`)      | Output formatter. Auto-switches to `github` when `GITHUB_ACTIONS=true` and `-f` is omitted.                       |
 | `--auto-correct`         | `-a`  | Boolean (`false`)                                   | Apply safe auto-fixes in-place to scanned files (automatically bypasses cache).                                   |
-| `--auto-gen-config`      | —     | Boolean (`false`)                                   | Scan ignoring existing `.prismcop_todo.yml`, generate `.prismcop_todo.yml`, and wire `inherit_from` in `.prismcop.yml`. |
+| `--auto-gen-config`      | —     | Boolean (`false`)                                   | Scan ignoring existing `.prismcop_todo.yml`, generate deterministic `.prismcop_todo.yml` (never silencing `Lint/Syntax`), and safely wire `inherit_from` in `.prismcop.yml`. Exits `0` on success, `1` on `Lint/Syntax` or I/O errors. |
 | `--only`                 | —     | Comma-separated cops                                | Run only specified cops or departments (e.g., `--only Performance/Detect,Lint/Syntax`).                           |
 | `--except`               | —     | Comma-separated cops                                | Exclude specified cops or departments.                                                                            |
 | `--config`               | `-c`  | File path                                           | Explicit path to `.prismcop.yml` or `.rubocop.yml`.                                                               |
@@ -75,7 +75,7 @@ cat app/models/user.rb | prismcop --stdin app/models/user.rb
 | `--parallel`             | —     | Positive integer (default: auto)                    | Number of `worker_threads` workers. Auto-activates `min(CPUs, 8)` at `>= 32` uncached files; pass `1` to disable. |
 | `--no-color`             | —     | Boolean (`false`)                                   | Disable ANSI colors in `text` output (auto-disabled when stdout is not a TTY).                                    |
 | `--stdin`                | —     | `<filename>`                                        | Read Ruby source from `stdin` using `<filename>` as the virtual path.                                             |
-| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.5` and exit `0`.                                                                             |
+| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.6` and exit `0`.                                                                             |
 | `--help`                 | `-h`  | —                                                   | Print CLI usage and exit `0`.                                                                                     |
 
 ---

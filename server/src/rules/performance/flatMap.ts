@@ -8,6 +8,7 @@ export const performanceFlatMapRule: LintRule = {
   description:
     "Flags `map { ... }.flatten(1)` and `collect { ... }.flatten(1)` in favor of `flat_map`.",
   defaultSeverity: DiagnosticSeverity.Warning,
+  minRubyVersion: { major: 1, minor: 9 },
   nodeTypes: ["CallNode"],
   check(node, ctx) {
     if (node.name !== "flatten") return;

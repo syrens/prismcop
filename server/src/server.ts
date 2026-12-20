@@ -391,6 +391,7 @@ export function registerServerHandlers(
           codeActionKinds: [
             CodeActionKind.QuickFix,
             CodeActionKind.SourceFixAll,
+            CodeActionKind.RefactorRewrite,
           ],
         },
       },
@@ -776,6 +777,19 @@ export function registerServerHandlers(
       }));
       return workspaceManager.rebuildSymbolIndex(openDocs);
     });
+
+    connection.onRequest(
+      "prismcop/generateTodo",
+      async (params?: { uri?: string }) => {
+        const targetUri =
+          typeof params?.uri === "string" && params.uri.length > 0
+            ? params.uri
+            : undefined;
+        const result = await workspaceManager.generateTodoBaseline(targetUri);
+        revalidateAllOpenDocuments();
+        return result;
+      }
+    );
   }
 
   function dispose(): void {

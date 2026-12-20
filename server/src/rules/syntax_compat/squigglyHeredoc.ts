@@ -6,7 +6,7 @@ export const squigglyHeredocRule: LintRule = {
   description:
     "Flags squiggly heredocs (<<~) which are unsupported prior to Ruby 2.3.",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 2.2,
+  maxRubyVersion: { major: 2, minor: 2 },
   nodeTypes: [
     "StringNode",
     "InterpolatedStringNode",

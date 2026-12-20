@@ -1,4 +1,5 @@
 import { DiagnosticSeverity } from "vscode-languageserver/node";
+import { compareRubyVersions, parseRubyVersionParts } from "../../config.js";
 import type { LintRule } from "../../types.js";
 
 export const patternMatchingRule: LintRule = {
@@ -6,7 +7,7 @@ export const patternMatchingRule: LintRule = {
   description:
     "Flags Ruby 2.7+ pattern matching (`case ... in`, `in`) and Ruby 3.0+ rightward pattern matching (`=>`).",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 2.7,
+  maxRubyVersion: { major: 2, minor: 7 },
   nodeTypes: ["InNode", "MatchRequiredNode", "MatchPredicateNode"],
   check(node, ctx) {
     const type = node.constructor?.name;
@@ -25,7 +26,16 @@ export const patternMatchingRule: LintRule = {
     }
 
     // `case ... in` (InNode) and `expr in pattern` (MatchPredicateNode) were introduced in Ruby 2.7
-    if (ctx.targetRubyVersion > 2.6) return;
+    const effectiveRuby =
+      ctx.targetRubyVersionParts !== undefined
+        ? ctx.targetRubyVersionParts
+        : parseRubyVersionParts(ctx.targetRubyVersion);
+    if (
+      effectiveRuby &&
+      compareRubyVersions(effectiveRuby, { major: 2, minor: 6 }) > 0
+    ) {
+      return;
+    }
 
     const loc =
       node.inKeywordLoc ?? node.keywordLoc ?? node.operatorLoc ?? node.location;

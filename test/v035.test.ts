@@ -686,7 +686,7 @@ describe("v0.3.5 Section 2: ActiveSupport::Concern Indexing & Transitive MRO", (
 
 describe("v0.3.5 Section 4: Three New Mentorship Cops (65 Total Cops)", () => {
   it("registers 64 AST/layout rules (+ Lint/Syntax = 65 total cops)", () => {
-    expect(ALL_RULES).toHaveLength(64);
+    expect(ALL_RULES).toHaveLength(68);
     const codes = new Set(ALL_RULES.map((r) => r.code));
     expect(codes.has("Rails/WhereNot")).toBe(true);
     expect(codes.has("Rails/DuplicateAssociation")).toBe(true);

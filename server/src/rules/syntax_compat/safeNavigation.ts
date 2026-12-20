@@ -6,7 +6,7 @@ export const safeNavigationRule: LintRule = {
   description:
     "Flags the safe navigation operator (&.) which causes a SyntaxError on Ruby <= 2.2.",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 2.2,
+  maxRubyVersion: { major: 2, minor: 2 },
   nodeTypes: [
     "CallNode",
     "CallOperatorWriteNode",

@@ -2,6 +2,27 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.6] - 2026-12-20
+
+### Added
+
+- **Cached Zero-Ruby `TargetRubyVersion` Detection & Cop Gating (`server/src/types.ts`, `config.ts`, `engine.ts`, `rules/`):**
+  - Added `{ major, minor }` `RubyVersion` helpers (`parseRubyVersionParts`, `compareRubyVersions`, `isRubyVersionAtLeast`, `resolveTargetRubyVersionParts`) with `(mtimeMs, size)` file caching across `.ruby-version`, `.tool-versions`, `Gemfile.lock` (`RUBY VERSION` section), and pinned `Gemfile` `ruby` directives (ignoring comments, `file:` indirection, and open-ended ranges) plus `AllCops.TargetRubyVersion` / top-level `TargetRubyVersion`.
+  - Audited and gated existing cops with integer `{ major, minor }` bounds (`Style/HashSyntax >= 1.9`, `Style/FrozenStringLiteralComment >= 2.3`, `Performance/FlatMap >= 1.9`, `Security/YAMLLoad <= 3.0` with quick-fix gated at `>= 2.1`, and all `SyntaxCompat/*` rules), keeping modern mentorship cops active when Ruby version is unknown (`null`).
+- **Shared `.prismcop_todo.yml` Baseline Generator & Hardened `inherit_from` (`server/src/todoGenerator.ts`, `config.ts`, `cli/src/index.ts`, `server.ts`, `client/src/extension.ts`, `package.json`):**
+  - Extracted a single shared baseline generator consumed by both CLI (`prismcop --auto-gen-config [path]`) and the LSP server (`prismcop/generateTodo`), producing deterministic alphabetical `.prismcop_todo.yml` files with per-cop `# Offense count: N` comments, never silencing `Lint/Syntax`, and safely wiring `.prismcop.yml` (returning manual instructions without corrupting non-trivial YAML).
+  - Registered **`PrismCop: Generate .prismcop_todo.yml Baseline`** (`prismcop.generateTodo`) and added **`$(checklist) Generate .prismcop_todo.yml Baseline`** to the Status Bar Quick-Pick menu with progress reporting and immediate diagnostic reload.
+  - Hardened `inherit_from` loading in `server/src/config.ts` with canonical path containment (`canonicalizePath` + `isPathInside`) blocking `../` and symlink escapes outside the workspace/project root plus a max inheritance depth cap of `5`.
+- **4 New High-Signal Mentorship Cops (69 Total Cops across 11 Departments):**
+  - **`Lint/DisableCommentWithoutReason`:** Flags `# prismcop:disable`, `# rubocop:disable`, `# prismcop:todo`, and `# rubocop:todo` comments omitting a `-- <reason>` explanation + guide (`docs/cops/lint/disable_comment_without_reason.md`).
+  - **`Rails/FindByOrAssignmentMemoization` (`>= 4.0`):** Flags `@ivar ||= ...find_by(...)` memoization (which re-queries on `nil` results) + guide (`docs/cops/rails/find_by_or_assignment_memoization.md`).
+  - **`Rails/RedirectBackOrTo` (`>= 7.0`):** Flags `redirect_back(fallback_location: ...)` with a safe auto-fix to `redirect_back_or_to(...)` (guarded against comments, `**kwargs`, unexpected positional args, and bare hash fallbacks) + guide (`docs/cops/rails/redirect_back_or_to.md`).
+  - **`Rails/MultipleRoutePaths` (`config/routes.rb` & `config/routes/**/*.rb`):** Flags single route calls passing multiple path arguments or multi-element path arrays + guide (`docs/cops/rails/multiple_route_paths.md`).
+- **AST Refactoring Code Action: Toggle `{ ... } ↔ do ... end` (`server/src/refactor/toggleBlockStyle.ts`, `workspaceManager.ts`, `server.ts`):**
+  - Added `CodeActionKind.RefactorRewrite` support triggered on block openers, closers, or owning call header lines, with strict Ruby precedence guards (`foo bar { |x| x }`, `a + b.map { |x| x }`, `foo bar do ... end`), comment/heredoc/`begin`/`rescue`/`ensure` checks, and a 120-character single-line limit.
+- **Warm Disk Cache Upgrade Compatibility (`server/src/navigation/diskCache.ts`):**
+  - Preserved `INDEX_CACHE_SCHEMA_VERSION = 3` so existing `v0.3.5` persistent navigation caches remain valid across the `0.3.5 → 0.3.6` upgrade without forcing a cold re-index.
+
 ## [0.3.5] - 2026-12-18
 
 ### Added

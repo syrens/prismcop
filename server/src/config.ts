@@ -3,9 +3,13 @@ import path from "node:path";
 import yaml from "js-yaml";
 import { minimatch } from "minimatch";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
-import type { RailsVersion, WorkspaceConfig } from "./types.js";
+import type { RailsVersion, RubyVersion, WorkspaceConfig } from "./types.js";
 
 export const DEFAULT_TARGET_RUBY_VERSION = 3.3;
+export const DEFAULT_TARGET_RUBY_VERSION_PARTS: Readonly<RubyVersion> = {
+  major: 3,
+  minor: 3,
+};
 
 export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = [
   "vendor/**",
@@ -28,6 +32,8 @@ export const CONFIG_MARKER_FILES: readonly string[] = [
 
 const NON_COP_TOP_LEVEL_KEYS = new Set([
   "AllCops",
+  "TargetRubyVersion",
+  "TargetRailsVersion",
   "require",
   "plugins",
   "inherit_from",
@@ -39,6 +45,18 @@ const CASE_INSENSITIVE_FS =
   process.platform === "darwin" || process.platform === "win32";
 
 const warnedConfigPaths = new Set<string>();
+
+interface CachedRubyFileEntry {
+  mtimeMs: number;
+  size: number;
+  version: RubyVersion | null;
+}
+
+const rubyVersionFileCache = new Map<string, CachedRubyFileEntry>();
+
+export function clearRubyVersionCacheForTests(): void {
+  rubyVersionFileCache.clear();
+}
 
 interface CachedRailsFileEntry {
   mtimeMs: number;
@@ -284,16 +302,16 @@ function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-function mapJRubyVersion(major: number, minor: number): number | null {
+function mapJRubyVersionParts(major: number, minor: number): RubyVersion | null {
   if (major === 9) {
-    if (minor === 0) return 2.2;
-    if (minor === 1) return 2.3;
-    if (minor === 2) return 2.5;
-    if (minor === 3) return 2.6;
-    if (minor >= 4) return 3.1;
+    if (minor === 0) return { major: 2, minor: 2 };
+    if (minor === 1) return { major: 2, minor: 3 };
+    if (minor === 2) return { major: 2, minor: 5 };
+    if (minor === 3) return { major: 2, minor: 6 };
+    if (minor >= 4) return { major: 3, minor: 1 };
   }
   if (major === 10) {
-    return 3.4;
+    return { major: 3, minor: 4 };
   }
   return null;
 }
@@ -311,31 +329,40 @@ function encodeMajorMinorVersion(major: number, minor: number): number | null {
   return major + 0.9 + minor / 1000;
 }
 
-/**
- * Extracts a numeric MAJOR.MINOR MRI-compatible Ruby version from a string or number.
- * Examples:
- *  - 2.6 -> 2.6
- *  - "2.1.5" -> 2.1
- *  - "ruby-2.6.10" -> 2.6
- *  - "ruby 3.2.2p53" -> 3.2
- *  - "3.10.0" -> 3.91 (monotonic > 3.9 and < 4.0)
- *  - "4.0.10" -> 4.0
- *  - "~> 3.1.0" -> 3.1
- *  - "jruby-9.4.5.0" -> 3.1 (mapped to MRI target; truffleruby-* / system -> null)
- */
-export function parseRubyVersion(
-  raw: string | number | null | undefined
-): number | null {
+export function compareRubyVersions(a: RubyVersion, b: RubyVersion): number {
+  if (a.major !== b.major) return a.major - b.major;
+  return a.minor - b.minor;
+}
+
+export function rubyVersionToNumber(v: RubyVersion): number {
+  return encodeMajorMinorVersion(v.major, v.minor) ?? DEFAULT_TARGET_RUBY_VERSION;
+}
+
+export function parseRubyVersionParts(
+  raw: string | number | RubyVersion | null | undefined
+): RubyVersion | null {
   if (raw === null || raw === undefined) return null;
+  if (typeof raw === "object") {
+    if (
+      Number.isInteger(raw.major) &&
+      raw.major >= 0 &&
+      Number.isInteger(raw.minor) &&
+      raw.minor >= 0 &&
+      !(raw.major === 0 && raw.minor === 0)
+    ) {
+      return { major: raw.major, minor: raw.minor };
+    }
+    return null;
+  }
   if (typeof raw === "number") {
     if (!Number.isFinite(raw) || raw <= 0) return null;
     const str = raw.toString();
     const match = str.match(/^(\d+)(?:\.(\d+))?/);
     if (!match) return null;
-    return encodeMajorMinorVersion(
-      parseInt(match[1]!, 10),
-      parseInt(match[2] ?? "0", 10)
-    );
+    const major = parseInt(match[1]!, 10);
+    const minor = parseInt(match[2] ?? "0", 10);
+    if (major === 0 && minor === 0) return null;
+    return { major, minor };
   }
 
   const trimmed = stripBom(raw).trim();
@@ -346,9 +373,14 @@ export function parseRubyVersion(
     return null;
   }
 
+  // Reject asdf/mise `ref:` / `path:` entries and open-ended version ranges (`>=`, `<`, etc.)
+  if (/^(?:ref|path):/i.test(trimmed) || /^(?:>=|<=|>|<)/.test(trimmed)) {
+    return null;
+  }
+
   const jrubyMatch = lower.match(/^jruby[- ](\d+)\.(\d+)/);
   if (jrubyMatch) {
-    return mapJRubyVersion(
+    return mapJRubyVersionParts(
       parseInt(jrubyMatch[1]!, 10),
       parseInt(jrubyMatch[2]!, 10)
     );
@@ -362,12 +394,42 @@ export function parseRubyVersion(
     return null;
   }
 
-  const match = trimmed.match(/(\d+)\.(\d+)/);
+  const stripped = trimmed.replace(/^ruby[- ]/i, "");
+  const match = stripped.match(/^(?:=\s*|~>\s*)?v?(\d+)\.(\d+)(?:$|[.\-_p\s])/i);
   if (!match) return null;
-  return encodeMajorMinorVersion(
-    parseInt(match[1]!, 10),
-    parseInt(match[2]!, 10)
-  );
+  const major = parseInt(match[1]!, 10);
+  const minor = parseInt(match[2]!, 10);
+  if (major === 0 && minor === 0) return null;
+  return { major, minor };
+}
+
+export function isRubyVersionAtLeast(
+  version: RubyVersion | number | string | null | undefined,
+  min: RubyVersion
+): boolean {
+  const parsed = parseRubyVersionParts(version);
+  if (!parsed) return true;
+  return compareRubyVersions(parsed, min) >= 0;
+}
+
+/**
+ * Extracts a numeric MAJOR.MINOR MRI-compatible Ruby version from a string or number.
+ * Examples:
+ *  - 2.6 -> 2.6
+ *  - "2.1.5" -> 2.1
+ *  - "ruby-2.6.10" -> 2.6
+ *  - "ruby 3.2.2p53" -> 3.2
+ *  - "3.10.0" -> 3.91 (monotonic > 3.9 and < 4.0)
+ *  - "4.0.10" -> 4.0
+ *  - "~> 3.1.0" -> 3.1
+ *  - "jruby-9.4.5.0" -> 3.1 (mapped to MRI target; truffleruby-* / system -> null)
+ */
+export function parseRubyVersion(
+  raw: string | number | RubyVersion | null | undefined
+): number | null {
+  const parts = parseRubyVersionParts(raw);
+  if (!parts) return null;
+  return encodeMajorMinorVersion(parts.major, parts.minor);
 }
 
 function safeReadFile(filePath: string): string | null {
@@ -448,12 +510,24 @@ export function buildRubyTolerantYamlSchema(content: string): yaml.Schema {
   return yaml.DEFAULT_SCHEMA.extend(customTypes);
 }
 
-function extractFallbackTargetRubyFromBrokenYaml(content: string): number | null {
+function extractFallbackTargetRubyFromBrokenYaml(
+  content: string
+): RubyVersion | null {
   const match = content.match(
-    /^\s*TargetRubyVersion\s*:\s*["']?(\d+\.\d+(?:\.\d+)?)["']?\s*(?:#.*)?$/m
+    /^\s*TargetRubyVersion\s*:\s*["']?((?:ruby[- ])?\d+\.\d+(?:\.\d+)?)["']?\s*(?:#.*)?$/im
   );
   if (!match?.[1]) return null;
-  return parseRubyVersion(match[1]);
+  return parseRubyVersionParts(match[1]);
+}
+
+function extractFallbackTargetRailsFromBrokenYaml(
+  content: string
+): RailsVersion | null {
+  const match = content.match(
+    /^\s*TargetRailsVersion\s*:\s*["']?(\d+\.\d+(?:\.\d+)?)["']?\s*(?:#.*)?$/m
+  );
+  if (!match?.[1]) return null;
+  return parseRailsVersion(match[1]);
 }
 
 function emitWarningOnce(
@@ -477,9 +551,19 @@ function loadSingleRubocopYamlFile(
   onWarning?: (msg: string) => void,
   strictConfig = false,
   onError?: (msg: string) => void
-): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
+): {
+  parsed: Record<string, unknown> | null;
+  fallbackRubyVersion: RubyVersion | null;
+  fallbackRailsVersion: RailsVersion | null;
+} {
   const content = safeReadFile(yamlPath);
-  if (!content) return { parsed: null, fallbackRubyVersion: null };
+  if (!content) {
+    return {
+      parsed: null,
+      fallbackRubyVersion: null,
+      fallbackRailsVersion: null,
+    };
+  }
 
   const errorSink = onError ?? onWarning;
 
@@ -487,12 +571,17 @@ function loadSingleRubocopYamlFile(
     const schema = buildRubyTolerantYamlSchema(content);
     const loaded = yaml.load(content, { schema });
     if (loaded === null || loaded === undefined) {
-      return { parsed: null, fallbackRubyVersion: null };
+      return {
+        parsed: null,
+        fallbackRubyVersion: null,
+        fallbackRailsVersion: null,
+      };
     }
     if (typeof loaded === "object" && !Array.isArray(loaded)) {
       return {
         parsed: loaded as Record<string, unknown>,
         fallbackRubyVersion: null,
+        fallbackRailsVersion: null,
       };
     }
     if (strictConfig) {
@@ -503,7 +592,11 @@ function loadSingleRubocopYamlFile(
         true
       );
     }
-    return { parsed: null, fallbackRubyVersion: null };
+    return {
+      parsed: null,
+      fallbackRubyVersion: null,
+      fallbackRailsVersion: null,
+    };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     emitWarningOnce(
@@ -515,6 +608,7 @@ function loadSingleRubocopYamlFile(
     return {
       parsed: null,
       fallbackRubyVersion: extractFallbackTargetRubyFromBrokenYaml(content),
+      fallbackRailsVersion: extractFallbackTargetRailsFromBrokenYaml(content),
     };
   }
 }
@@ -675,32 +769,53 @@ function mergeRubocopObjects(
   return merged;
 }
 
+const MAX_INHERIT_DEPTH = 5;
+
 function loadRubocopYamlRecursive(
   yamlPath: string,
   rootConfigDir: string,
+  allowedRoot: string,
   visited: ReadonlySet<string>,
   loadedFiles: Set<string>,
   onWarning?: (msg: string) => void,
   strictConfig = false,
   onError?: (msg: string) => void,
-  ignoreInheritBasenames?: ReadonlySet<string>
-): { parsed: Record<string, unknown> | null; fallbackRubyVersion: number | null } {
+  ignoreInheritBasenames?: ReadonlySet<string>,
+  depth = 0
+): {
+  parsed: Record<string, unknown> | null;
+  fallbackRubyVersion: RubyVersion | null;
+  fallbackRailsVersion: RailsVersion | null;
+} {
+  if (depth > MAX_INHERIT_DEPTH) {
+    emitWarningOnce(
+      `depth:${yamlPath}`,
+      `PrismCop: inherit_from depth limit (${MAX_INHERIT_DEPTH}) exceeded at ${yamlPath}. Ignoring deeper inherited configs.`,
+      onWarning,
+      strictConfig
+    );
+    return {
+      parsed: null,
+      fallbackRubyVersion: null,
+      fallbackRailsVersion: null,
+    };
+  }
   const visitKey = normalizePathKey(yamlPath);
   if (visited.has(visitKey)) {
-    return { parsed: null, fallbackRubyVersion: null };
+    return {
+      parsed: null,
+      fallbackRubyVersion: null,
+      fallbackRailsVersion: null,
+    };
   }
   const activeVisited = new Set(visited);
   activeVisited.add(visitKey);
   loadedFiles.add(visitKey);
 
-  const { parsed, fallbackRubyVersion } = loadSingleRubocopYamlFile(
-    yamlPath,
-    onWarning,
-    strictConfig,
-    onError
-  );
+  const { parsed, fallbackRubyVersion, fallbackRailsVersion } =
+    loadSingleRubocopYamlFile(yamlPath, onWarning, strictConfig, onError);
   if (!parsed) {
-    return { parsed: null, fallbackRubyVersion };
+    return { parsed: null, fallbackRubyVersion, fallbackRailsVersion };
   }
 
   const fileDir = path.dirname(yamlPath);
@@ -726,8 +841,18 @@ function loadRubocopYamlRecursive(
     if (ignoreInheritBasenames?.has(path.basename(inheritedPath))) {
       continue;
     }
-    loadedFiles.add(normalizePathKey(inheritedPath));
-    if (!existsSync(inheritedPath)) {
+    const canonicalInherited = canonicalizePath(inheritedPath);
+    if (!isPathInside(canonicalInherited, allowedRoot)) {
+      emitWarningOnce(
+        `escape:${inheritedPath}`,
+        `PrismCop: Ignoring inherit_from path outside project root: ${trimmed} (referenced from ${yamlPath}).`,
+        onWarning,
+        strictConfig
+      );
+      continue;
+    }
+    loadedFiles.add(normalizePathKey(canonicalInherited));
+    if (!existsSync(canonicalInherited)) {
       emitWarningOnce(
         inheritedPath,
         `PrismCop: Inherited config file not found: ${trimmed} (referenced from ${yamlPath}). Continuing without it.`,
@@ -737,14 +862,16 @@ function loadRubocopYamlRecursive(
       continue;
     }
     const childLoaded = loadRubocopYamlRecursive(
-      inheritedPath,
+      canonicalInherited,
       rootConfigDir,
+      allowedRoot,
       activeVisited,
       loadedFiles,
       onWarning,
       strictConfig,
       onError,
-      ignoreInheritBasenames
+      ignoreInheritBasenames,
+      depth + 1
     );
     if (childLoaded.parsed) {
       accumulated = mergeRubocopObjects(accumulated, childLoaded.parsed);
@@ -754,6 +881,7 @@ function loadRubocopYamlRecursive(
   return {
     parsed: mergeRubocopObjects(accumulated, normalizedSelf),
     fallbackRubyVersion: null,
+    fallbackRailsVersion: null,
   };
 }
 
@@ -864,15 +992,20 @@ function parseRubocopYaml(
   fallbackRoot?: string
 ): {
   parsed: Record<string, unknown> | null;
-  fallbackRubyVersion: number | null;
+  fallbackRubyVersion: RubyVersion | null;
+  fallbackRailsVersion: RailsVersion | null;
   configDir: string;
   loadedConfigPaths: Set<string>;
 } {
+  const canonicalWorkspaceRoot = canonicalizePath(workspaceRoot);
   let rootYaml: string;
   let configDir: string;
   if (explicitConfigPath && explicitConfigPath.trim().length > 0) {
     rootYaml = resolveConfigFileInDir(workspaceRoot, explicitConfigPath);
-    configDir = canonicalizePath(path.dirname(rootYaml));
+    const yamlDir = canonicalizePath(path.dirname(rootYaml));
+    configDir = isPathInside(yamlDir, canonicalWorkspaceRoot)
+      ? canonicalWorkspaceRoot
+      : yamlDir;
   } else {
     const discovered = findConfigFile(workspaceRoot, fallbackRoot);
     if (discovered) {
@@ -880,7 +1013,7 @@ function parseRubocopYaml(
       configDir = canonicalizePath(path.dirname(discovered));
     } else {
       rootYaml = resolveConfigFileInDir(workspaceRoot);
-      configDir = canonicalizePath(workspaceRoot);
+      configDir = canonicalWorkspaceRoot;
     }
   }
 
@@ -888,76 +1021,162 @@ function parseRubocopYaml(
     ignoreInheritBasenames && ignoreInheritBasenames.length > 0
       ? new Set(ignoreInheritBasenames)
       : undefined;
+  let allowedRoot = configDir;
+  if (fallbackRoot) {
+    const canonicalFallback = canonicalizePath(fallbackRoot);
+    if (isPathInside(configDir, canonicalFallback)) {
+      allowedRoot = canonicalFallback;
+    }
+  }
   const loadedConfigPaths = new Set<string>();
   const loaded = loadRubocopYamlRecursive(
     rootYaml,
     configDir,
+    allowedRoot,
     new Set<string>(),
     loadedConfigPaths,
     onWarning,
     strictConfig,
     onError,
-    ignoreSet
+    ignoreSet,
+    0
   );
   return {
     parsed: loaded.parsed,
     fallbackRubyVersion: loaded.fallbackRubyVersion,
+    fallbackRailsVersion: loaded.fallbackRailsVersion,
     configDir,
     loadedConfigPaths,
   };
 }
 
-function readRubyVersionFile(workspaceRoot: string): number | null {
-  const content = safeReadFile(path.join(workspaceRoot, ".ruby-version"));
-  if (!content) return null;
+function parseRubyVersionFileText(content: string): RubyVersion | null {
   const firstLine = content
     .split(/\r?\n/)
     .map((l) => l.replace(/#.*$/, "").trim())
     .find((line) => line.length > 0);
-  return parseRubyVersion(firstLine);
+  return parseRubyVersionParts(firstLine);
 }
 
-function readToolVersionsRubyVersion(workspaceRoot: string): number | null {
-  const content = safeReadFile(path.join(workspaceRoot, ".tool-versions"));
-  if (!content) return null;
+function parseToolVersionsRubyVersionText(content: string): RubyVersion | null {
   for (const line of content.split(/\r?\n/)) {
     const cleaned = line.replace(/#.*$/, "").trim();
     if (!cleaned) continue;
     const match = cleaned.match(/^ruby\s+(\S+)/);
     if (match?.[1]) {
-      const parsed = parseRubyVersion(match[1]);
+      const parsed = parseRubyVersionParts(match[1]);
       if (parsed !== null) return parsed;
     }
   }
   return null;
 }
 
-function readGemfileLockRubyVersion(workspaceRoot: string): number | null {
-  const content = safeReadFile(path.join(workspaceRoot, "Gemfile.lock"));
-  if (!content) return null;
-
-  const sectionMatch = content.match(/^RUBY VERSION\r?\n[ \t]+([^\r\n]+)/m);
-  if (!sectionMatch?.[1]) return null;
-  return parseRubyVersion(sectionMatch[1]);
+function parseGemfileLockRubyVersionText(content: string): RubyVersion | null {
+  let inRubySection = false;
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (
+      rawLine.length > 0 &&
+      !rawLine.startsWith(" ") &&
+      !rawLine.startsWith("\t")
+    ) {
+      inRubySection = rawLine.trim() === "RUBY VERSION";
+      continue;
+    }
+    if (!inRubySection) continue;
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    return parseRubyVersionParts(trimmed);
+  }
+  return null;
 }
 
-function readGemfileRubyVersion(workspaceRoot: string): number | null {
-  const content = safeReadFile(path.join(workspaceRoot, "Gemfile"));
-  if (!content) return null;
+const GEMFILE_RUBY_DIRECTIVE_RE =
+  /^ruby(?:\s+|\s*\(\s*)["']([^"']+)["']/;
 
+function parseGemfileRubyVersionText(content: string): RubyVersion | null {
   for (const line of content.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed.startsWith("#")) continue;
-    const match = trimmed.match(/^ruby(?:\s+|\s*\(\s*)["']([^"']+)["']/);
-    if (match?.[1]) {
-      const parsed = parseRubyVersion(match[1]);
-      if (parsed !== null) return parsed;
-    }
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = trimmed.match(GEMFILE_RUBY_DIRECTIVE_RE);
+    if (!match?.[1]) continue;
+    const constraint = match[1].trim();
+    // Accept only pinned or pessimistic constraints (`3.2.2`, `= 3.2.2`, `~> 3.2.0`),
+    // ignoring open-ended ranges like `>= 3.0` or `< 4.0`.
+    const verMatch = constraint.match(GEMFILE_PINNED_VERSION_RE);
+    if (!verMatch) continue;
+    const major = Number.parseInt(verMatch[1]!, 10);
+    const minor = Number.parseInt(verMatch[2]!, 10);
+    if (major === 0 && minor === 0) continue;
+    return { major, minor };
   }
   return null;
 }
 
-function readFilesRubyVersionInDir(dir: string): number | null {
+function readCachedRubyVersionFile(
+  filePath: string,
+  parser: (content: string) => RubyVersion | null
+): RubyVersion | null {
+  const cacheKey = normalizePathKey(filePath);
+  let stats;
+  try {
+    stats = statSync(filePath);
+  } catch {
+    rubyVersionFileCache.delete(cacheKey);
+    return null;
+  }
+  if (!stats.isFile()) {
+    rubyVersionFileCache.delete(cacheKey);
+    return null;
+  }
+
+  const cached = rubyVersionFileCache.get(cacheKey);
+  if (
+    cached &&
+    cached.mtimeMs === stats.mtimeMs &&
+    cached.size === stats.size
+  ) {
+    return cached.version;
+  }
+
+  const content = safeReadFile(filePath);
+  const version = content ? parser(content) : null;
+  rubyVersionFileCache.set(cacheKey, {
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    version,
+  });
+  return version;
+}
+
+function readRubyVersionFile(workspaceRoot: string): RubyVersion | null {
+  return readCachedRubyVersionFile(
+    path.join(workspaceRoot, ".ruby-version"),
+    parseRubyVersionFileText
+  );
+}
+
+function readToolVersionsRubyVersion(workspaceRoot: string): RubyVersion | null {
+  return readCachedRubyVersionFile(
+    path.join(workspaceRoot, ".tool-versions"),
+    parseToolVersionsRubyVersionText
+  );
+}
+
+function readGemfileLockRubyVersion(workspaceRoot: string): RubyVersion | null {
+  return readCachedRubyVersionFile(
+    path.join(workspaceRoot, "Gemfile.lock"),
+    parseGemfileLockRubyVersionText
+  );
+}
+
+function readGemfileRubyVersion(workspaceRoot: string): RubyVersion | null {
+  return readCachedRubyVersionFile(
+    path.join(workspaceRoot, "Gemfile"),
+    parseGemfileRubyVersionText
+  );
+}
+
+function readFilesRubyVersionInDir(dir: string): RubyVersion | null {
   const fromRubyVersion = readRubyVersionFile(dir);
   if (fromRubyVersion !== null) return fromRubyVersion;
 
@@ -970,6 +1189,26 @@ function readFilesRubyVersionInDir(dir: string): number | null {
   const fromGemfile = readGemfileRubyVersion(dir);
   if (fromGemfile !== null) return fromGemfile;
 
+  return null;
+}
+
+function extractYamlTargetRubyVersion(
+  rubocop: Record<string, unknown> | null | undefined
+): RubyVersion | null {
+  if (!rubocop) return null;
+  const allCops = rubocop["AllCops"];
+  if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
+    const target = (allCops as Record<string, unknown>)["TargetRubyVersion"];
+    if (typeof target === "string" || typeof target === "number") {
+      const parsed = parseRubyVersionParts(target);
+      if (parsed !== null) return parsed;
+    }
+  }
+  const topTarget = rubocop["TargetRubyVersion"];
+  if (typeof topTarget === "string" || typeof topTarget === "number") {
+    const parsed = parseRubyVersionParts(topTarget);
+    if (parsed !== null) return parsed;
+  }
   return null;
 }
 
@@ -1130,18 +1369,25 @@ export function resolveTargetRailsVersionParts(
   workspaceRoot: string,
   settingsOverride?: string | number | RailsVersion | null,
   parsedRubocop?: Record<string, unknown> | null,
-  fallbackRoot?: string
+  fallbackRoot?: string,
+  fallbackRailsFromYaml?: RailsVersion | null
 ): RailsVersion | null {
   const fromSetting = parseRailsVersion(settingsOverride);
   if (fromSetting !== null) return fromSetting;
 
+  let yamlFallback = fallbackRailsFromYaml ?? null;
   let rubocop = parsedRubocop;
   if (rubocop === undefined) {
-    rubocop = parseRubocopYaml(workspaceRoot).parsed;
+    const loaded = parseRubocopYaml(workspaceRoot);
+    rubocop = loaded.parsed;
+    yamlFallback = loaded.fallbackRailsVersion;
   }
 
   const fromRubocop = extractYamlTargetRailsVersion(rubocop);
   if (fromRubocop !== null) return fromRubocop;
+  if (!rubocop && yamlFallback !== null) {
+    return yamlFallback;
+  }
 
   const fromRootFiles = readFilesRailsVersionInDir(workspaceRoot);
   if (fromRootFiles !== null) return fromRootFiles;
@@ -1198,43 +1444,37 @@ function mapRubocopSeverity(raw: unknown): DiagnosticSeverity | null {
 }
 
 /**
- * Resolves TargetRubyVersion for a workspace root in strict priority order:
- * 1. Explicit VS Code setting (`prismcop.targetRubyVersion`)
- * 2. `.rubocop.yml` -> `AllCops.TargetRubyVersion`
+ * Resolves TargetRubyVersion as `{ major, minor }` in strict priority order:
+ * 1. Explicit VS Code setting / CLI override (`prismcop.targetRubyVersion`)
+ * 2. `.prismcop.yml` / `.rubocop.yml` -> `AllCops.TargetRubyVersion` or top-level `TargetRubyVersion`
  * 3. `.ruby-version` / `.tool-versions`
- * 4. `Gemfile.lock` (`RUBY VERSION`) -> `Gemfile` (`ruby "x.y.z"`)
- * 5. Fallback: 3.3
+ * 4. `Gemfile.lock` (`RUBY VERSION`) -> `Gemfile` pinned `ruby` directive
+ * 5. Optional parent fallback root
+ * Returns `null` when no Ruby version can be detected.
  */
-export function resolveTargetRubyVersion(
+export function resolveTargetRubyVersionParts(
   workspaceRoot: string,
-  settingsOverride?: string | number | null,
+  settingsOverride?: string | number | RubyVersion | null,
   parsedRubocop?: Record<string, unknown> | null,
-  fallbackRubyFromYaml?: number | null,
+  fallbackRubyFromYaml?: number | RubyVersion | null,
   fallbackRoot?: string
-): number {
-  // 1. Explicit VS Code setting
-  const fromSetting = parseRubyVersion(settingsOverride);
+): RubyVersion | null {
+  // 1. Explicit VS Code setting / CLI override
+  const fromSetting = parseRubyVersionParts(settingsOverride);
   if (fromSetting !== null) return fromSetting;
 
-  // 2. .rubocop.yml -> AllCops.TargetRubyVersion
-  let yamlFallback = fallbackRubyFromYaml ?? null;
+  // 2. .prismcop.yml / .rubocop.yml -> AllCops.TargetRubyVersion / TargetRubyVersion
+  let yamlFallback = parseRubyVersionParts(fallbackRubyFromYaml);
   let rubocop = parsedRubocop;
   if (rubocop === undefined) {
     const loaded = parseRubocopYaml(workspaceRoot);
     rubocop = loaded.parsed;
-    yamlFallback = loaded.fallbackRubyVersion;
+    yamlFallback = parseRubyVersionParts(loaded.fallbackRubyVersion);
   }
 
-  if (rubocop) {
-    const allCops = rubocop["AllCops"];
-    if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
-      const target = (allCops as Record<string, unknown>)["TargetRubyVersion"];
-      if (typeof target === "string" || typeof target === "number") {
-        const fromRubocop = parseRubyVersion(target);
-        if (fromRubocop !== null) return fromRubocop;
-      }
-    }
-  } else if (yamlFallback !== null) {
+  const fromRubocop = extractYamlTargetRubyVersion(rubocop);
+  if (fromRubocop !== null) return fromRubocop;
+  if (!rubocop && yamlFallback !== null) {
     return yamlFallback;
   }
 
@@ -1248,22 +1488,38 @@ export function resolveTargetRubyVersion(
     normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
   ) {
     const parentRubocop = parseRubocopYaml(fallbackRoot);
-    if (parentRubocop.parsed) {
-      const allCops = parentRubocop.parsed["AllCops"];
-      if (allCops && typeof allCops === "object" && !Array.isArray(allCops)) {
-        const target = (allCops as Record<string, unknown>)["TargetRubyVersion"];
-        if (typeof target === "string" || typeof target === "number") {
-          const v = parseRubyVersion(target);
-          if (v !== null) return v;
-        }
-      }
-    }
+    const fromParentRubocop = extractYamlTargetRubyVersion(parentRubocop.parsed);
+    if (fromParentRubocop !== null) return fromParentRubocop;
     const fromFallbackFiles = readFilesRubyVersionInDir(fallbackRoot);
     if (fromFallbackFiles !== null) return fromFallbackFiles;
   }
 
-  // 5. Fallback
-  return DEFAULT_TARGET_RUBY_VERSION;
+  return null;
+}
+
+/**
+ * Resolves TargetRubyVersion for a workspace root in strict priority order:
+ * 1. Explicit VS Code setting (`prismcop.targetRubyVersion`)
+ * 2. `.prismcop.yml` / `.rubocop.yml` -> `AllCops.TargetRubyVersion` / `TargetRubyVersion`
+ * 3. `.ruby-version` / `.tool-versions`
+ * 4. `Gemfile.lock` (`RUBY VERSION`) -> `Gemfile` (`ruby "x.y.z"`)
+ * 5. Fallback: 3.3
+ */
+export function resolveTargetRubyVersion(
+  workspaceRoot: string,
+  settingsOverride?: string | number | null,
+  parsedRubocop?: Record<string, unknown> | null,
+  fallbackRubyFromYaml?: number | RubyVersion | null,
+  fallbackRoot?: string
+): number {
+  const parts = resolveTargetRubyVersionParts(
+    workspaceRoot,
+    settingsOverride,
+    parsedRubocop,
+    fallbackRubyFromYaml,
+    fallbackRoot
+  );
+  return parts ? rubyVersionToNumber(parts) : DEFAULT_TARGET_RUBY_VERSION;
 }
 
 function collectPatternStrings(rawList: unknown): {
@@ -1297,6 +1553,7 @@ export function loadWorkspaceConfig(
   const {
     parsed: rubocop,
     fallbackRubyVersion,
+    fallbackRailsVersion,
     configDir,
     loadedConfigPaths,
   } = parseRubocopYaml(
@@ -1308,18 +1565,22 @@ export function loadWorkspaceConfig(
     options?.ignoreInheritBasenames,
     options?.fallbackRoot
   );
-  const targetRubyVersion = resolveTargetRubyVersion(
+  const targetRubyVersionParts = resolveTargetRubyVersionParts(
     workspaceRoot,
     settingsOverride,
     rubocop,
     fallbackRubyVersion,
     options?.fallbackRoot
   );
+  const targetRubyVersion = targetRubyVersionParts
+    ? rubyVersionToNumber(targetRubyVersionParts)
+    : DEFAULT_TARGET_RUBY_VERSION;
   const targetRailsVersionParts = resolveTargetRailsVersionParts(
     workspaceRoot,
     options?.targetRailsVersion,
     rubocop,
-    options?.fallbackRoot
+    options?.fallbackRoot,
+    fallbackRailsVersion
   );
   const targetRailsVersion = targetRailsVersionParts
     ? railsVersionToNumber(targetRailsVersionParts)
@@ -1378,6 +1639,7 @@ export function loadWorkspaceConfig(
 
   return {
     targetRubyVersion,
+    targetRubyVersionParts,
     targetRailsVersion,
     targetRailsVersionParts,
     excludePatterns,

@@ -3,11 +3,14 @@ import type { Node } from "@ruby/prism";
 import { DiagnosticSeverity } from "vscode-languageserver/node";
 import {
   compareRailsVersions,
+  compareRubyVersions,
   computeRelativePath,
+  DEFAULT_TARGET_RUBY_VERSION_PARTS,
   isRuleExcludedForFile,
   isWindowsDrivePath,
   normalizePosixPath,
   parseRailsVersion,
+  parseRubyVersionParts,
 } from "./config.js";
 import { parseDirectives } from "./directives.js";
 import {
@@ -68,17 +71,22 @@ export function isRuleActive(
     return false;
   }
   if (!isForced) {
-    if (
-      rule.minRubyVersion !== undefined &&
-      config.targetRubyVersion < rule.minRubyVersion
-    ) {
-      return false;
+    const effectiveRubyVersion =
+      config.targetRubyVersionParts !== undefined
+        ? config.targetRubyVersionParts
+        : parseRubyVersionParts(config.targetRubyVersion);
+    if (rule.minRubyVersion !== undefined && effectiveRubyVersion !== null) {
+      const minRuby = parseRubyVersionParts(rule.minRubyVersion);
+      if (minRuby && compareRubyVersions(effectiveRubyVersion, minRuby) < 0) {
+        return false;
+      }
     }
-    if (
-      rule.maxRubyVersion !== undefined &&
-      config.targetRubyVersion > rule.maxRubyVersion
-    ) {
-      return false;
+    if (rule.maxRubyVersion !== undefined) {
+      const maxRuby = parseRubyVersionParts(rule.maxRubyVersion);
+      const rubyForMax = effectiveRubyVersion ?? DEFAULT_TARGET_RUBY_VERSION_PARTS;
+      if (maxRuby && compareRubyVersions(rubyForMax, maxRuby) > 0) {
+        return false;
+      }
     }
     const effectiveRailsVersion =
       config.targetRailsVersionParts !== undefined
@@ -239,6 +247,11 @@ export class LintEngine {
     const rawOffenses: LintOffense[] = [];
     const ancestors: Node[] = [];
 
+    const effectiveRubyVersion =
+      config.targetRubyVersionParts !== undefined
+        ? config.targetRubyVersionParts
+        : parseRubyVersionParts(config.targetRubyVersion);
+
     const effectiveRailsVersion =
       config.targetRailsVersionParts !== undefined
         ? config.targetRailsVersionParts
@@ -252,6 +265,7 @@ export class LintEngine {
       relativePath,
       workspaceRoot,
       targetRubyVersion: config.targetRubyVersion,
+      targetRubyVersionParts: effectiveRubyVersion,
       targetRailsVersion: config.targetRailsVersion,
       targetRailsVersionParts: effectiveRailsVersion,
       ancestors,

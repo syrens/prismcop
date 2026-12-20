@@ -6,7 +6,7 @@ export const hashValueOmissionRule: LintRule = {
   description:
     "Flags hash value omission (`{ user: }`) introduced in Ruby 3.1, with quick-fix.",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 3.0,
+  maxRubyVersion: { major: 3, minor: 0 },
   nodeTypes: ["AssocNode"],
   check(node, ctx) {
     if (node.value?.constructor?.name !== "ImplicitNode") return;
