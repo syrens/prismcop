@@ -62,7 +62,9 @@ export function serializeEffectiveConfig(
 ): string {
   const normalized = {
     targetRubyVersion: config.targetRubyVersion,
+    targetRubyVersionParts: config.targetRubyVersionParts ?? null,
     targetRailsVersion: config.targetRailsVersion ?? null,
+    targetRailsVersionParts: config.targetRailsVersionParts ?? null,
     excludePatterns: [...config.excludePatterns].sort(),
     disabledRules: [...config.disabledRules].sort(),
     enabledRules: config.enabledRules ? [...config.enabledRules].sort() : [],

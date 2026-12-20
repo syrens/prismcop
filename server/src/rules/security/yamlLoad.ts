@@ -1,4 +1,5 @@
 import { DiagnosticSeverity } from "vscode-languageserver/node";
+import { isRubyVersionAtLeast } from "../../config.js";
 import type { LintRule } from "../../types.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -21,7 +22,7 @@ export const yamlLoadRule: LintRule = {
   description:
     "Flags unsafe `YAML.load(...)` calls on Ruby <= 3.0 (Psych < 4), with unsafe quick-fix to `YAML.safe_load(...)`.",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 3.0,
+  maxRubyVersion: { major: 3, minor: 0 },
   nodeTypes: ["CallNode"],
   check(node, ctx) {
     if (node.name !== "load") return;
@@ -29,7 +30,16 @@ export const yamlLoadRule: LintRule = {
     if (!isYamlConstant(node.receiver)) return;
 
     const argList = node.arguments_?.arguments_ ?? [];
-    const canFix = argList.length <= 1;
+    const effectiveRuby =
+      ctx.targetRubyVersionParts !== undefined
+        ? ctx.targetRubyVersionParts
+        : ctx.targetRubyVersion;
+    // `YAML.safe_load` was added in Ruby 2.1; still report the RCE warning on
+    // Ruby < 2.1 while omitting the `safe_load` quick-fix.
+    const canFix =
+      argList.length <= 1 &&
+      (effectiveRuby === null ||
+        isRubyVersionAtLeast(effectiveRuby, { major: 2, minor: 1 }));
 
     ctx.report({
       code: this.code,

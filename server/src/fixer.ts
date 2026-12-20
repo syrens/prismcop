@@ -288,8 +288,12 @@ export class FixerStore {
         }
       }
 
-      // Universal inline disable quick-fix for every suppressible diagnostic (never Lint/Syntax)
-      if (offense.code !== "Lint/Syntax") {
+      // Universal inline disable quick-fix for every suppressible diagnostic
+      // (never Lint/Syntax or Lint/DisableCommentWithoutReason)
+      if (
+        offense.code !== "Lint/Syntax" &&
+        offense.code !== "Lint/DisableCommentWithoutReason"
+      ) {
         const disableKey = `${offenseRange.start.line}:${offense.code}`;
         if (!seenDisableKeys.has(disableKey)) {
           seenDisableKeys.add(disableKey);

@@ -14,6 +14,7 @@ import {
   CodeActionKind,
   type Connection,
   type DefinitionParams,
+  type Diagnostic,
   DiagnosticSeverity,
   type Hover,
   type HoverParams,
@@ -861,6 +862,168 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
     });
     expect(routeRefs.some((r) => r.uri === ctrlUri)).toBe(true);
     expect(routeRefs.some((r) => r.uri === routesUri)).toBe(true);
+
+    dispose();
+  });
+
+  it("advertises RefactorRewrite, returns Toggle { ... } <-> do ... end via textDocument/codeAction, and executes prismcop/generateTodo end-to-end (v0.3.6)", async () => {
+    const root = createTempDir("prismcop-v036-lsp-");
+    const appDir = path.join(root, "app/models");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      path.join(root, ".prismcop.yml"),
+      "Style/FrozenStringLiteralComment:\n  Enabled: false\nStyle/Documentation:\n  Enabled: false\n",
+      "utf8"
+    );
+    const filePath = path.join(appDir, "order.rb");
+    const code = [
+      "class Order",
+      "  def process(items)",
+      "    binding.pry",
+      "    items.map { |x| x * 2 }",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    writeFileSync(filePath, code, "utf8");
+
+    const folderUri = pathToFileURL(root).href;
+    const fileUri = pathToFileURL(filePath).href;
+
+    let initHandler: ((p: InitializeParams) => InitializeResult) | undefined;
+    let initializedHandler: (() => Promise<void> | void) | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let codeActionHandler: ((p: any) => Promise<any[]>) | undefined;
+    const customRequests = new Map<
+      string,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (params?: any) => Promise<any>
+    >();
+    const publishedDiagnostics = new Map<string, Diagnostic[]>();
+
+    const openDocs = new Map<string, TextDocument>();
+    const openListeners: Array<(e: { document: TextDocument }) => void> = [];
+    const mockDocuments = {
+      get: (uri: string) => openDocs.get(uri),
+      all: () => [...openDocs.values()],
+      onDidOpen: (cb: (e: { document: TextDocument }) => void) => {
+        openListeners.push(cb);
+      },
+      onDidChangeContent: () => {},
+      onDidClose: () => {},
+    } as unknown as TextDocuments<TextDocument>;
+
+    const mockConnection = {
+      onInitialize: (cb: (p: InitializeParams) => InitializeResult) => {
+        initHandler = cb;
+      },
+      onInitialized: (cb: () => Promise<void> | void) => {
+        initializedHandler = cb;
+      },
+      onDidChangeConfiguration: () => {},
+      onDidChangeWatchedFiles: () => {},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      onCodeAction: (cb: (p: any) => Promise<any[]>) => {
+        codeActionHandler = cb;
+      },
+      onDocumentSymbol: () => {},
+      onDefinition: () => {},
+      onHover: () => {},
+      onReferences: () => {},
+      onPrepareRename: () => {},
+      onRenameRequest: () => {},
+      onWorkspaceSymbol: () => {},
+      onRequest: (
+        method: string,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        cb: (params?: any) => Promise<any>
+      ) => {
+        customRequests.set(method, cb);
+      },
+      onShutdown: () => {},
+      sendDiagnostics: (p: { uri: string; diagnostics: Diagnostic[] }) => {
+        publishedDiagnostics.set(p.uri, p.diagnostics);
+      },
+      window: { showErrorMessage: () => {}, showWarningMessage: () => {} },
+      console: { error: () => {} },
+      workspace: {
+        onDidChangeWorkspaceFolders: () => {},
+        getWorkspaceFolders: async () => [],
+        getConfiguration: async () => ({}),
+      },
+    } as unknown as Connection;
+
+    const { dispose } = registerServerHandlers(mockConnection, mockDocuments, {
+      debounceMs: 0,
+    });
+    const initResult = initHandler!({
+      processId: null,
+      rootUri: folderUri,
+      capabilities: {
+        workspace: { configuration: true, workspaceFolders: true },
+      },
+      workspaceFolders: [{ uri: folderUri, name: "app" }],
+    });
+
+    // Advertises CodeActionKind.RefactorRewrite alongside QuickFix and SourceFixAll
+    const provider = initResult.capabilities.codeActionProvider as {
+      codeActionKinds?: CodeActionKind[];
+    };
+    expect(provider.codeActionKinds).toContain(CodeActionKind.QuickFix);
+    expect(provider.codeActionKinds).toContain(CodeActionKind.SourceFixAll);
+    expect(provider.codeActionKinds).toContain(CodeActionKind.RefactorRewrite);
+
+    await initializedHandler!();
+
+    const doc = TextDocument.create(fileUri, "ruby", 1, code);
+    openDocs.set(fileUri, doc);
+    for (const l of openListeners) l({ document: doc });
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. RefactorRewrite codeAction on `{ |x| x * 2 }` opener (line 3, char 14)
+    const refactorActions = await codeActionHandler!({
+      textDocument: { uri: fileUri },
+      range: {
+        start: { line: 3, character: 14 },
+        end: { line: 3, character: 15 },
+      },
+      context: { diagnostics: [], only: [CodeActionKind.RefactorRewrite] },
+    });
+    expect(refactorActions).toHaveLength(1);
+    expect(refactorActions[0].title).toBe(
+      "Convert `{ ... }` block to `do ... end`"
+    );
+    expect(refactorActions[0].kind).toBe(CodeActionKind.RefactorRewrite);
+    const edit = refactorActions[0].edit.changes[fileUri][0];
+    expect(edit.newText).toBe("do |x|\n      x * 2\n    end");
+
+    // 2. QuickFix-only request skips refactor computation
+    const quickFixOnly = await codeActionHandler!({
+      textDocument: { uri: fileUri },
+      range: {
+        start: { line: 3, character: 14 },
+        end: { line: 3, character: 15 },
+      },
+      context: { diagnostics: [], only: [CodeActionKind.QuickFix] },
+    });
+    expect(
+      quickFixOnly.some((a) => a.kind === CodeActionKind.RefactorRewrite)
+    ).toBe(false);
+
+    // 3. `prismcop/generateTodo` baselines `Lint/Debugger` and reloads open diagnostics to 0
+    expect(
+      (publishedDiagnostics.get(fileUri) ?? []).some(
+        (d) => d.code === "Lint/Debugger"
+      )
+    ).toBe(true);
+    const generateHandler = customRequests.get("prismcop/generateTodo");
+    expect(generateHandler).toBeDefined();
+    const todoResult = await generateHandler!({ uri: fileUri });
+    expect(todoResult.offenseCount).toBeGreaterThanOrEqual(1);
+    expect(todoResult.copCount).toBeGreaterThanOrEqual(1);
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(publishedDiagnostics.get(fileUri)).toEqual([]);
 
     dispose();
   });

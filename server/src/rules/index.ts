@@ -9,6 +9,7 @@ import { squigglyHeredocRule } from "./syntax_compat/squigglyHeredoc.js";
 
 import { assignmentInConditionRule } from "./lint/assignmentInCondition.js";
 import { debuggerRule } from "./lint/debugger.js";
+import { disableCommentWithoutReasonRule } from "./lint/disableCommentWithoutReason.js";
 import { duplicateBranchRule } from "./lint/duplicateBranch.js";
 import { duplicateHashKeyRule } from "./lint/duplicateHashKey.js";
 import { duplicateMethodsRule } from "./lint/duplicateMethods.js";
@@ -29,16 +30,19 @@ import { duplicateAssociationRule } from "./rails/duplicateAssociation.js";
 import { enumHashRule } from "./rails/enumHash.js";
 import { environmentVariableAccessRule } from "./rails/environmentVariableAccess.js";
 import { findByRule } from "./rails/findBy.js";
+import { findByOrAssignmentMemoizationRule } from "./rails/findByOrAssignmentMemoization.js";
 import { findEachRule } from "./rails/findEach.js";
 import { hasManyOrHasOneDependentRule } from "./rails/hasManyOrHasOneDependent.js";
 import { httpPositionalArgumentsRule } from "./rails/httpPositionalArguments.js";
 import { httpStatusRule } from "./rails/httpStatus.js";
+import { multipleRoutePathsRule } from "./rails/multipleRoutePaths.js";
 import { negateIncludeRule } from "./rails/negateInclude.js";
 import { outputRule } from "./rails/output.js";
 import { outputSafetyRule } from "./rails/outputSafety.js";
 import { permitAllParametersRule } from "./rails/permitAllParameters.js";
 import { pluckRule } from "./rails/pluck.js";
 import { railsPresentRule } from "./rails/present.js";
+import { redirectBackOrToRule } from "./rails/redirectBackOrTo.js";
 import { saveBangRule } from "./rails/saveBang.js";
 import { skipsModelValidationsRule } from "./rails/skipsModelValidations.js";
 import { timeZoneRule } from "./rails/timeZone.js";
@@ -87,6 +91,7 @@ export const SYNTAX_COMPAT_RULES: readonly LintRule[] = [
 
 export const LINT_RULES: readonly LintRule[] = [
   debuggerRule,
+  disableCommentWithoutReasonRule,
   assignmentInConditionRule,
   duplicateBranchRule,
   duplicateHashKeyRule,
@@ -109,9 +114,12 @@ export const RAILS_RULES: readonly LintRule[] = [
   outputSafetyRule,
   permitAllParametersRule,
   findByRule,
+  findByOrAssignmentMemoizationRule,
   findEachRule,
+  multipleRoutePathsRule,
   negateIncludeRule,
   pluckRule,
+  redirectBackOrToRule,
   whereExistsRule,
   whereNotRule,
   duplicateAssociationRule,

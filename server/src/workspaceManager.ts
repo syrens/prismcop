@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type CodeAction,
-  type CodeActionKind,
+  CodeActionKind,
   type Diagnostic,
   type DocumentSymbol,
   FileChangeType,
@@ -29,8 +29,9 @@ import {
   normalizePathKey,
   normalizePosixPath,
   parseRailsVersion,
-  parseRubyVersion,
+  parseRubyVersionParts,
   railsVersionToNumber,
+  rubyVersionToNumber,
 } from "./config.js";
 import { LintEngine } from "./engine.js";
 import {
@@ -62,9 +63,15 @@ import {
 } from "./navigation/types.js";
 import {
   parseRuby,
+  parseRubySync,
   type ParsedRubyDocument,
   type SourceMapper,
 } from "./parser.js";
+import { getToggleBlockStyleAction } from "./refactor/toggleBlockStyle.js";
+import {
+  generateTodoBaseline,
+  type GenerateTodoResult,
+} from "./todoGenerator.js";
 import { ALL_RULES, getRuleDocUrl } from "./rules/index.js";
 import { buildDocumentSymbols } from "./symbols.js";
 import type { LintOffense, LintRule, WorkspaceConfig } from "./types.js";
@@ -396,10 +403,13 @@ export class WorkspaceManager {
     lintMode = false,
     railsOverride?: string | number | null
   ): WorkspaceConfig {
+    const rubyParts = parseRubyVersionParts(settingsOverride);
     const railsParts = parseRailsVersion(railsOverride);
     return {
-      targetRubyVersion:
-        parseRubyVersion(settingsOverride) ?? DEFAULT_TARGET_RUBY_VERSION,
+      targetRubyVersion: rubyParts
+        ? rubyVersionToNumber(rubyParts)
+        : DEFAULT_TARGET_RUBY_VERSION,
+      targetRubyVersionParts: rubyParts,
       targetRailsVersion: railsParts ? railsVersionToNumber(railsParts) : null,
       targetRailsVersionParts: railsParts,
       excludePatterns: [],
@@ -1430,28 +1440,93 @@ export class WorkspaceManager {
       return [];
     }
 
-    if (liveDoc && !this.fixerStore.hasVersion(uri, liveDoc.version)) {
-      try {
-        const synced = this.validateDocumentSync(
-          uri,
-          liveDoc.text,
-          liveDoc.version
-        );
-        if (synced === null) {
-          // WASM not initialized yet; never return stale edits from an older version
+    const wantsQuickFix =
+      !only ||
+      only.length === 0 ||
+      only.some(
+        (requested) =>
+          requested === CodeActionKind.QuickFix ||
+          requested.startsWith(`${CodeActionKind.QuickFix}.`) ||
+          requested === CodeActionKind.Source ||
+          requested === CodeActionKind.SourceFixAll ||
+          requested.startsWith(`${CodeActionKind.SourceFixAll}.`)
+      );
+
+    const wantsRefactor =
+      !only ||
+      only.length === 0 ||
+      only.some(
+        (requested) =>
+          requested === CodeActionKind.Refactor ||
+          requested === CodeActionKind.RefactorRewrite ||
+          CodeActionKind.RefactorRewrite.startsWith(`${requested}.`)
+      );
+
+    const actions: CodeAction[] = [];
+
+    if (wantsQuickFix) {
+      if (liveDoc && !this.fixerStore.hasVersion(uri, liveDoc.version)) {
+        try {
+          const synced = this.validateDocumentSync(
+            uri,
+            liveDoc.text,
+            liveDoc.version
+          );
+          if (synced === null) {
+            // WASM not initialized yet; never return stale edits from an older version
+            return [];
+          }
+        } catch {
+          this.fixerStore.delete(uri);
           return [];
         }
-      } catch {
-        this.fixerStore.delete(uri);
-        return [];
+      }
+
+      actions.push(
+        ...this.fixerStore.buildCodeActions(uri, range, {
+          includeUnsafeFixAll:
+            !effectiveSettings.safeAutocorrect ||
+            effectiveSettings.fixAllIncludeUnsafe,
+        })
+      );
+    }
+
+    if (wantsRefactor) {
+      let cachedParsed = this.parsedDocs.get(uri);
+      if (
+        liveDoc &&
+        (!cachedParsed || cachedParsed.version !== liveDoc.version)
+      ) {
+        // M2: Never fall back to a stale AST from an older version when liveDoc changed
+        cachedParsed = undefined;
+        try {
+          const { filePath, config } = this.prepareDocumentContext(uri);
+          const syncParsed = parseRubySync(liveDoc.text, {
+            targetRubyVersion: config.targetRubyVersion,
+            filepath: filePath,
+          });
+          if (syncParsed) {
+            cachedParsed = { version: liveDoc.version, parsed: syncParsed };
+            this.parsedDocs.set(uri, cachedParsed);
+          }
+        } catch {
+          // Ignore parse errors for refactor action
+        }
+      }
+      if (cachedParsed) {
+        const sourceText = liveDoc?.text ?? cachedParsed.parsed.source;
+        const refactorAction = getToggleBlockStyleAction(
+          cachedParsed.parsed,
+          sourceText,
+          range,
+          uri
+        );
+        if (refactorAction) {
+          actions.push(refactorAction);
+        }
       }
     }
 
-    const actions = this.fixerStore.buildCodeActions(uri, range, {
-      includeUnsafeFixAll:
-        !effectiveSettings.safeAutocorrect ||
-        effectiveSettings.fixAllIncludeUnsafe,
-    });
     if (!only || only.length === 0) {
       return actions;
     }
@@ -1520,6 +1595,44 @@ export class WorkspaceManager {
       initialMapper.buffer.length
     );
     return [TextEdit.replace(fullRange, current)];
+  }
+
+  /**
+   * Generates `.prismcop_todo.yml` for the active project root (derived from
+   * `activeUri` or the first workspace folder), wires `.prismcop.yml`, and
+   * invalidates cached project configs so open files revalidate immediately.
+   */
+  async generateTodoBaseline(activeUri?: string): Promise<GenerateTodoResult> {
+    let projectRoot: string | undefined;
+    let fallbackRoot: string | undefined;
+
+    if (activeUri && !isVirtualUri(activeUri)) {
+      const filePath = uriToFilePath(activeUri);
+      fallbackRoot = this.resolveEnclosingWorkspaceRoot(filePath);
+      projectRoot = findProjectRoot(filePath, fallbackRoot);
+    } else if (this.workspaceRoots.length > 0) {
+      projectRoot = this.workspaceRoots[0]!;
+      fallbackRoot = projectRoot;
+    }
+
+    if (!projectRoot) {
+      throw new Error(
+        "No active workspace folder or Ruby file found to generate .prismcop_todo.yml."
+      );
+    }
+
+    const effectiveSettings = this.getSettings(activeUri ?? projectRoot);
+    const result = await generateTodoBaseline(projectRoot, {
+      targetRubyVersion: effectiveSettings.targetRubyVersion,
+      targetRailsVersion: effectiveSettings.targetRailsVersion,
+      configPath: effectiveSettings.configPath,
+      fallbackRoot,
+      lintMode: effectiveSettings.lintMode,
+    });
+
+    this.invalidateConfigForUri(result.todoPath);
+    this.invalidateConfigForUri(result.prismcopPath);
+    return result;
   }
 
   /**

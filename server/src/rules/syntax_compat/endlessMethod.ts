@@ -16,7 +16,7 @@ export const endlessMethodRule: LintRule = {
   description:
     "Flags endless method definitions (`def foo = bar`) introduced in Ruby 3.0.",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 2.7,
+  maxRubyVersion: { major: 2, minor: 7 },
   nodeTypes: ["DefNode"],
   check(node, ctx) {
     if (!node.equalLoc) return;

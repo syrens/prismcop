@@ -26,7 +26,7 @@ import {
 
 export const INDEX_CACHE_SCHEMA_VERSION = 3;
 export const SNAPSHOT_SCHEMA_VERSION = INDEX_CACHE_SCHEMA_VERSION;
-export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.5";
+export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.6";
 
 export interface CompactDiskSymbol {
   name: string;
@@ -464,7 +464,8 @@ export async function loadProjectSnapshot(
   const snap = parsed as Partial<ProjectIndexSnapshot>;
   if (
     snap.schemaVersion !== INDEX_CACHE_SCHEMA_VERSION ||
-    snap.prismcopVersion !== INDEX_CACHE_PRISMCOP_VERSION ||
+    typeof snap.prismcopVersion !== "string" ||
+    snap.prismcopVersion.trim().length === 0 ||
     typeof snap.projectRoot !== "string" ||
     normalizePathKey(snap.projectRoot) !== normalizePathKey(projectRoot) ||
     !snap.files ||

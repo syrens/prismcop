@@ -53,7 +53,7 @@ export const frozenStringLiteralCommentRule: LintRule = {
   description:
     "Enforces the presence (or absence) of the `# frozen_string_literal: true` magic comment on Ruby 2.3+.",
   defaultSeverity: DiagnosticSeverity.Information,
-  minRubyVersion: 2.3,
+  minRubyVersion: { major: 2, minor: 3 },
   nodeTypes: ["ProgramNode"],
   check(_node, ctx) {
     const contentWithoutBom =

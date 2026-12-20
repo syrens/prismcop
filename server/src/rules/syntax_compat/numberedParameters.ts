@@ -6,7 +6,7 @@ export const numberedParametersRule: LintRule = {
   description:
     "Flags numbered block parameters (_1.._9) introduced in Ruby 2.7.",
   defaultSeverity: DiagnosticSeverity.Error,
-  maxRubyVersion: 2.6,
+  maxRubyVersion: { major: 2, minor: 6 },
   nodeTypes: ["NumberedParametersNode"],
   check(node, ctx) {
     // Report on the enclosing BlockNode / LambdaNode if available for clearer highlighting

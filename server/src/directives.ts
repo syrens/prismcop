@@ -6,9 +6,23 @@ interface BlockDirectiveEvent {
   line: number;
   action: "disable" | "enable";
   cops: Set<string>;
+  hasReason: boolean;
 }
 
 const DIRECTIVE_REGEX = /^#\s*(?:rubocop|prismcop):(disable|enable|todo)\s+(.+)$/;
+
+/**
+ * Shared reason validator used by both `directives.ts` and
+ * `Lint/DisableCommentWithoutReason`: requires `-- <reason>` with at least
+ * 3 non-whitespace, non-punctuation characters.
+ */
+export function hasDisableDirectiveReason(afterDirective: string): boolean {
+  const dashMatch = afterDirective.match(/(?:^|\s)--(.*)$/);
+  if (!dashMatch) return false;
+  const reason = dashMatch[1] ?? "";
+  const meaningful = reason.replace(/[\s\p{P}\p{S}]+/gu, "");
+  return meaningful.length >= 3;
+}
 
 function parseCopList(rawList: string): Set<string> {
   // Strip optional `-- reason` explanation after cop names
@@ -48,9 +62,11 @@ export class DirectiveTracker {
     if (code === "Lint/Syntax") {
       return false;
     }
+    const isDisableReasonCop = code === "Lint/DisableCommentWithoutReason";
     const department = getDepartment(code);
     const inlineSet = this.singleLineDisables.get(line);
     if (
+      !isDisableReasonCop &&
       inlineSet &&
       (inlineSet.has("all") ||
         inlineSet.has(code) ||
@@ -62,6 +78,22 @@ export class DirectiveTracker {
     let disabled = false;
     for (const event of this.blockEvents) {
       if (event.line > line) break;
+      if (isDisableReasonCop) {
+        if (event.action === "disable") {
+          // Only an explicit, reasoned `Lint/DisableCommentWithoutReason` directive on a
+          // preceding line can suppress this cop — never `all`, `Lint`, reasonless, or same-line.
+          if (event.line < line && event.hasReason && event.cops.has(code)) {
+            disabled = true;
+          }
+        } else if (
+          event.cops.has("all") ||
+          event.cops.has(code) ||
+          event.cops.has(department)
+        ) {
+          disabled = false;
+        }
+        continue;
+      }
       if (
         event.cops.has("all") ||
         event.cops.has(code) ||
@@ -121,7 +153,12 @@ export function parseDirectives(
         }
       }
     } else {
-      blockEvents.push({ line, action, cops });
+      blockEvents.push({
+        line,
+        action,
+        cops,
+        hasReason: action === "disable" && hasDisableDirectiveReason(rawCops),
+      });
     }
   }
 

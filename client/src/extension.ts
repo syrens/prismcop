@@ -248,6 +248,108 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push(rebuildIndexCommand);
 
+  const generateTodoCommand = vscode.commands.registerCommand(
+    "prismcop.generateTodo",
+    async () => {
+      if (restarting) {
+        void vscode.window.showWarningMessage(
+          "PrismCop language server is currently restarting."
+        );
+        return;
+      }
+      try {
+        const pendingStart = startPromise;
+        if (pendingStart) {
+          await pendingStart.catch(() => {});
+          if (startPromise === pendingStart) {
+            startPromise = undefined;
+          }
+        }
+        if (restarting) {
+          void vscode.window.showWarningMessage(
+            "PrismCop language server is currently restarting."
+          );
+          return;
+        }
+        if (!client) {
+          void vscode.window.showWarningMessage(
+            "PrismCop language server is not running. Try PrismCop: Restart Server."
+          );
+          return;
+        }
+        let targetUri: string | undefined;
+        const activeUri = vscode.window.activeTextEditor?.document.uri;
+        const activeFolder =
+          activeUri && activeUri.scheme === "file"
+            ? vscode.workspace.getWorkspaceFolder(activeUri)
+            : undefined;
+        const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+
+        if (activeFolder && activeUri) {
+          targetUri = activeUri.toString();
+        } else if (workspaceFolders.length > 1) {
+          const pickedFolder = await vscode.window.showWorkspaceFolderPick({
+            placeHolder:
+              "Select a workspace folder to generate .prismcop_todo.yml baseline",
+          });
+          if (!pickedFolder) {
+            return;
+          }
+          targetUri = pickedFolder.uri.toString();
+        } else if (activeUri && activeUri.scheme === "file") {
+          targetUri = activeUri.toString();
+        } else if (workspaceFolders.length === 1) {
+          targetUri = workspaceFolders[0]!.uri.toString();
+        }
+
+        const params = targetUri ? { uri: targetUri } : {};
+
+        outputChannel.appendLine("Generating .prismcop_todo.yml baseline...");
+        const result = await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: "PrismCop: Generating .prismcop_todo.yml baseline...",
+            cancellable: false,
+          },
+          () =>
+            client!.sendRequest<{
+              offenseCount?: number;
+              copCount?: number;
+              fileCount?: number;
+              syntaxErrorCount?: number;
+              wireStatus?: string;
+              manualInstruction?: string;
+            }>("prismcop/generateTodo", params)
+        );
+
+        const offenseCount = result?.offenseCount ?? 0;
+        const copCount = result?.copCount ?? 0;
+        const syntaxErrors = result?.syntaxErrorCount ?? 0;
+        let summary = `PrismCop: Created .prismcop_todo.yml (${offenseCount} offense${offenseCount === 1 ? "" : "s"} silenced across ${copCount} cop${copCount === 1 ? "" : "s"}).`;
+        if (result?.wireStatus === "manual" && result.manualInstruction) {
+          summary += ` ${result.manualInstruction}`;
+        }
+        if (syntaxErrors > 0) {
+          summary += ` (${syntaxErrors} Lint/Syntax error${syntaxErrors === 1 ? "" : "s"} left unsilenced.)`;
+          void vscode.window.showWarningMessage(summary);
+        } else if (result?.wireStatus === "manual") {
+          void vscode.window.showWarningMessage(summary);
+        } else {
+          void vscode.window.showInformationMessage(summary);
+        }
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : String(err);
+        outputChannel.appendLine(
+          `Failed to generate .prismcop_todo.yml baseline: ${detail}`
+        );
+        void vscode.window.showErrorMessage(
+          `Failed to generate .prismcop_todo.yml baseline: ${detail}`
+        );
+      }
+    }
+  );
+  context.subscriptions.push(generateTodoCommand);
+
   const showMenuCommand = vscode.commands.registerCommand(
     "prismcop.showMenu",
     async () => {
@@ -259,6 +361,7 @@ export function activate(context: vscode.ExtensionContext): void {
       interface MenuPickItem extends vscode.QuickPickItem {
         actionId:
           | "fixAll"
+          | "generateTodo"
           | "toggleLintMode"
           | "toggleNavigation"
           | "rebuildIndex"
@@ -274,10 +377,15 @@ export function activate(context: vscode.ExtensionContext): void {
           actionId: "fixAll",
         },
         {
+          label: "$(checklist) Generate .prismcop_todo.yml Baseline",
+          description: "Silence existing offenses for gradual adoption",
+          actionId: "generateTodo",
+        },
+        {
           label: `$(filter) Toggle Lint Mode (Currently: ${lintMode ? "ON" : "OFF"})`,
           description: lintMode
             ? "Lint/* + Security/* only"
-            : "Full 65-cop suite",
+            : "Full 69-cop suite",
           actionId: "toggleLintMode",
         },
         {
@@ -350,6 +458,9 @@ export function activate(context: vscode.ExtensionContext): void {
           });
           break;
         }
+        case "generateTodo":
+          await vscode.commands.executeCommand("prismcop.generateTodo");
+          break;
         case "toggleLintMode":
           try {
             await cfg.update(
@@ -358,7 +469,7 @@ export function activate(context: vscode.ExtensionContext): void {
               resolveConfigTarget("lintMode")
             );
             void vscode.window.showInformationMessage(
-              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 65-cop suite)"}.`
+              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 69-cop suite)"}.`
             );
           } catch (err: unknown) {
             const detail = err instanceof Error ? err.message : String(err);
