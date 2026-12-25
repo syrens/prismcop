@@ -166,18 +166,21 @@ export function prepareRenameSymbol(
     projectRoot,
     position,
     projectIndex,
-    { includeViewTargets: false }
+    { includeViewTargets: false, followDelegates: false }
   );
   if (!resolved || resolved.matches.length === 0) return null;
 
   const target = resolved.matches[0]!;
   if (!isPathInside(target.filePath, projectRoot)) return null;
 
-  // Reject schema columns, view files, and generated Rails route helpers
+  // Reject schema columns, view files, generated Rails route helpers, and delegated methods
   if (
     target.relativePath === "db/schema.rb" ||
     target.relativePath.startsWith("app/views/") ||
-    target.routeMeta !== undefined
+    target.routeMeta !== undefined ||
+    target.delegateTo !== undefined ||
+    target.delegateFrom !== undefined ||
+    target.signature.startsWith("delegate ")
   ) {
     return null;
   }

@@ -375,7 +375,7 @@ describe("v0.3.6 Section 2: .prismcop_todo.yml Baseline Generator & Safe inherit
 
 describe("v0.3.6 Section 3: 4 New Mentorship Cops (69 Total Cops)", () => {
   it("registers 68 AST/layout rules (+ Lint/Syntax = 69 total cops)", () => {
-    expect(ALL_RULES).toHaveLength(68);
+    expect(ALL_RULES).toHaveLength(72);
     const codes = new Set(ALL_RULES.map((r) => r.code));
     expect(codes.has("Lint/DisableCommentWithoutReason")).toBe(true);
     expect(codes.has("Rails/FindByOrAssignmentMemoization")).toBe(true);
@@ -652,7 +652,7 @@ describe("v0.3.6 Section 4: AST Refactoring Action Toggle { ... } <-> do ... end
 describe("v0.3.6 Section 5: Warm Disk Cache Compatibility (0.3.5 -> 0.3.6)", () => {
   it("preserves INDEX_CACHE_SCHEMA_VERSION = 3 and loads existing v0.3.5 snapshots cleanly", async () => {
     expect(INDEX_CACHE_SCHEMA_VERSION).toBe(3);
-    expect(INDEX_CACHE_PRISMCOP_VERSION).toBe("0.3.6");
+    expect(INDEX_CACHE_PRISMCOP_VERSION).toBe("0.3.7");
 
     const storageDir = createTempTree({});
     const projectRoot = createTempTree({

@@ -41,10 +41,13 @@ import { outputRule } from "./rails/output.js";
 import { outputSafetyRule } from "./rails/outputSafety.js";
 import { permitAllParametersRule } from "./rails/permitAllParameters.js";
 import { pluckRule } from "./rails/pluck.js";
+import { pluckInWhereRule } from "./rails/pluckInWhere.js";
 import { railsPresentRule } from "./rails/present.js";
 import { redirectBackOrToRule } from "./rails/redirectBackOrTo.js";
+import { reversibleMigrationRule } from "./rails/reversibleMigration.js";
 import { saveBangRule } from "./rails/saveBang.js";
 import { skipsModelValidationsRule } from "./rails/skipsModelValidations.js";
+import { strongParametersExpectRule } from "./rails/strongParametersExpect.js";
 import { timeZoneRule } from "./rails/timeZone.js";
 import { whereExistsRule } from "./rails/whereExists.js";
 import { whereNotRule } from "./rails/whereNot.js";
@@ -67,6 +70,7 @@ import { redundantReturnRule } from "./style/redundantReturn.js";
 import { performanceCountRule } from "./performance/count.js";
 import { performanceDetectRule } from "./performance/detect.js";
 import { performanceFlatMapRule } from "./performance/flatMap.js";
+import { performanceMapCompactRule } from "./performance/mapCompact.js";
 
 import { classAndModuleCamelCaseRule } from "./naming/classAndModuleCamelCase.js";
 import { constantNameRule } from "./naming/constantName.js";
@@ -119,7 +123,9 @@ export const RAILS_RULES: readonly LintRule[] = [
   multipleRoutePathsRule,
   negateIncludeRule,
   pluckRule,
+  pluckInWhereRule,
   redirectBackOrToRule,
+  reversibleMigrationRule,
   whereExistsRule,
   whereNotRule,
   duplicateAssociationRule,
@@ -127,6 +133,7 @@ export const RAILS_RULES: readonly LintRule[] = [
   httpStatusRule,
   saveBangRule,
   skipsModelValidationsRule,
+  strongParametersExpectRule,
   timeZoneRule,
   environmentVariableAccessRule,
   hasManyOrHasOneDependentRule,
@@ -160,6 +167,7 @@ export const PERFORMANCE_RULES: readonly LintRule[] = [
   performanceDetectRule,
   performanceCountRule,
   performanceFlatMapRule,
+  performanceMapCompactRule,
 ];
 
 export const NAMING_RULES: readonly LintRule[] = [

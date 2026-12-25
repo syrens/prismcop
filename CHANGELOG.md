@@ -2,6 +2,33 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.7] - 2026-12-25
+
+### Added
+
+- **Model Schema Hover Card (`server/src/navigation/{types,extractor,resolver,providers,diskCache}.ts`, `workspaceManager.ts`):**
+  - Hovering a single concrete ActiveRecord model class (`class User < ApplicationRecord` or a `User` constant usage) now appends its `db/schema.rb` table name, clickable schema link, up to 10 columns with types/nullability/defaults, and `*+N more columns — open db/schema.rb*` truncation when `> 10` columns.
+  - Supports explicit `self.table_name = "..."` / `table_name = "..."`, skips `self.abstract_class = true`, resolves namespaced candidates (`billing_invoices` → `invoices`), and includes lazy single-file fallback for warm `v0.3.5`/`v0.3.6` snapshots.
+- **`delegate` Target Jump-Through (`server/src/navigation/{types,extractor,resolver,providers,diskCache}.ts`, `rename.ts`, `workspaceManager.ts`):**
+  - Extracts optional validated `delegateTo?: { receiver, targetMethod }` metadata (supporting multi-symbol lists, `prefix: true` / `prefix: :owner`, `allow_nil: true`, `private: true`, `to: :class` → singleton methods, and `to: :@ivar` stripped to `ivar`).
+  - `F12` / `Cmd + Click` and Hover follow `delegate` targets statically (cycle-guarded, max depth `4`) through `belongs_to` / `has_one` associations (respecting `class_name:`) to target methods or `db/schema.rb` columns, falling back cleanly to the macro line when unresolved, showing `*Delegated from* ...` breadcrumbs on Hover, and keeping `F2` Safe Rename disabled for delegated methods. Includes lazy single-line parsing for warm `v0.3.5`/`v0.3.6` snapshots.
+- **Status Bar Effective Config Inspector (`server/src/config.ts`, `types.ts`, `workspaceManager.ts`, `server.ts`, `client/src/extension.ts`, `package.json`):**
+  - Tracks human-readable detection sources for `TargetRubyVersion` and `TargetRailsVersion` (formatted strictly from `{ major, minor }` integer parts), active `configFile`, and loaded `inherit_from` chain (`loadedConfigFiles`).
+  - Registers **`PrismCop: Show Effective Config`** (`prismcop.showEffectiveConfig`), adds `$(info) Show Effective Config` to the Status Bar Quick-Pick menu (with multi-root `showWorkspaceFolderPick` fallback), and logs the formatted report + navigation cache stats via `prismcop/effectiveConfig` to the **PrismCop** Output channel.
+- **CI & Coding-Agent CLI Formatters (`cli/src/formatters/sarif.ts`, `compact.ts`, `cli/src/index.ts`, `docs/CLI.md`):**
+  - Added `--format sarif` emitting deterministic **SARIF 2.1.0** JSON (`rules` A–Z, `helpUri`, 1-based regions, POSIX relative URI-encoded paths, `0` stderr bytes) ready for GitHub Code Scanning.
+  - Added `--format compact` emitting zero-ANSI single-line `<path>:<line>:<col>: <severity>: [<ruleId>] <message>` output (sanitizing embedded newlines, `0` stdout bytes when clean) for coding-agent loops and problem matchers.
+- **4 New High-Signal Version-Gated Cops (73 Total Cops across 11 Departments: 72 Rules + `Lint/Syntax`):**
+  - **`Rails/PluckInWhere` (`>= 3.2`):** Flags `.pluck(:col)` inside `.where(...)` / `.where.not(...)` / `IN (?)`, with `safe: true` auto-fix to `.select(:col)` only on constant-rooted receiver chains without `&.` or overlapping comments (`safe: false` on local var/method receivers) + guide (`docs/cops/rails/pluck_in_where.md`).
+  - **`Rails/ReversibleMigration` (`db/migrate/**/*.rb` / `ActiveRecord::Migration`):** Flags irreversible `execute`, `change_column`, non-`from:/to:` `change_column_default`, typeless `remove_column`, single-arg `remove_foreign_key`, and blockless `drop_table` inside `def change` + guide (`docs/cops/rails/reversible_migration.md`).
+  - **`Performance/MapCompact` (`>= 2.7`):** Flags `.map`/`.collect` with block or `&:sym` chained with `.compact` with `safe: false` auto-fix to `filter_map` + guide (`docs/cops/performance/map_compact.md`).
+  - **`Rails/StrongParametersExpect` (`>= 8.0`):** Flags `params.require(:key).permit(...)` (diagnostic-only) in favor of Rails 8+ `params.expect(key: [...])` + guide (`docs/cops/rails/strong_parameters_expect.md`).
+- **2 New AST Refactoring Actions (`CodeActionKind.RefactorRewrite`):**
+  - **Toggle Guard Clause / Modifier Conditional (`server/src/refactor/toggleGuardClause.ts`):** Converts standalone single-statement `if`/`unless` blocks ↔ modifier form with comment, heredoc, local-var cross-reference, bare `and`/`or`, CRLF/LF, and 120-code-point guards.
+  - **Flip `if` ↔ `unless` (`server/src/refactor/flipIfUnless.ts`):** Cleanly unwraps `!expr`, flips `==` ↔ `!=`, wraps binary/logical expressions as `!(...)`, and rejects `elsif`/`else`, assignments, `and`/`or`/`not`, and multiline conditions with comments.
+- **Warm Disk Cache Compatibility (`server/src/navigation/diskCache.ts`):**
+  - Preserved `INDEX_CACHE_SCHEMA_VERSION = 3` so existing `v0.3.5` and `v0.3.6` persistent navigation snapshots load cleanly without forced cold re-indexing.
+
 ## [0.3.6] - 2026-12-20
 
 ### Added

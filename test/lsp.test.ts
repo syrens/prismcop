@@ -1027,4 +1027,183 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
 
     dispose();
   });
+
+  it("handles prismcop/effectiveConfig and returns RefactorRewrite actions for guard clauses & flip if/unless with stale-AST safety (v0.3.7)", async () => {
+    const root = createTempDir("prismcop-v037-lsp-");
+    const appDir = path.join(root, "app/models");
+    const cfgDir = path.join(root, "config");
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+
+    writeFileSync(
+      path.join(root, ".prismcop_todo.yml"),
+      "Style/Documentation:\n  Enabled: false\n",
+      "utf8"
+    );
+    writeFileSync(
+      path.join(cfgDir, "rubocop.yml"),
+      [
+        "inherit_from:",
+        "  - ../.prismcop_todo.yml",
+        "AllCops:",
+        "  TargetRubyVersion: '3.10'",
+        "  TargetRailsVersion: '7.10'",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const filePath = path.join(appDir, "item.rb");
+    const v1Code = [
+      "class Item < ApplicationRecord",
+      "  def check(ready)",
+      "    if !ready",
+      "      return",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    writeFileSync(filePath, v1Code, "utf8");
+
+    const folderUri = pathToFileURL(root).href;
+    const fileUri = pathToFileURL(filePath).href;
+
+    let initHandler: ((p: InitializeParams) => InitializeResult) | undefined;
+    let initializedHandler: (() => Promise<void> | void) | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let codeActionHandler: ((p: any) => Promise<any[]>) | undefined;
+    const customRequests = new Map<
+      string,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (params?: any) => Promise<any>
+    >();
+
+    const openDocs = new Map<string, TextDocument>();
+    const openListeners: Array<(e: { document: TextDocument }) => void> = [];
+    const mockDocuments = {
+      get: (uri: string) => openDocs.get(uri),
+      all: () => [...openDocs.values()],
+      onDidOpen: (cb: (e: { document: TextDocument }) => void) => {
+        openListeners.push(cb);
+      },
+      onDidChangeContent: () => {},
+      onDidClose: () => {},
+    } as unknown as TextDocuments<TextDocument>;
+
+    const mockConnection = {
+      onInitialize: (cb: (p: InitializeParams) => InitializeResult) => {
+        initHandler = cb;
+      },
+      onInitialized: (cb: () => Promise<void> | void) => {
+        initializedHandler = cb;
+      },
+      onDidChangeConfiguration: () => {},
+      onDidChangeWatchedFiles: () => {},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      onCodeAction: (cb: (p: any) => Promise<any[]>) => {
+        codeActionHandler = cb;
+      },
+      onDocumentSymbol: () => {},
+      onDefinition: () => {},
+      onHover: () => {},
+      onReferences: () => {},
+      onPrepareRename: () => {},
+      onRenameRequest: () => {},
+      onWorkspaceSymbol: () => {},
+      onRequest: (
+        method: string,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        cb: (params?: any) => Promise<any>
+      ) => {
+        customRequests.set(method, cb);
+      },
+      onShutdown: () => {},
+      sendDiagnostics: () => {},
+      window: { showErrorMessage: () => {}, showWarningMessage: () => {} },
+      console: { error: () => {} },
+      workspace: {
+        onDidChangeWorkspaceFolders: () => {},
+        getWorkspaceFolders: async () => [],
+        getConfiguration: async () => ({
+          configPath: "config/rubocop.yml",
+        }),
+      },
+    } as unknown as Connection;
+
+    const { dispose } = registerServerHandlers(mockConnection, mockDocuments, {
+      debounceMs: 0,
+    });
+    initHandler!({
+      processId: null,
+      rootUri: folderUri,
+      capabilities: {
+        workspace: { configuration: true, workspaceFolders: true },
+      },
+      workspaceFolders: [{ uri: folderUri, name: "v037-app" }],
+    });
+    await initializedHandler!();
+
+    const docV1 = TextDocument.create(fileUri, "ruby", 1, v1Code);
+    openDocs.set(fileUri, docV1);
+    for (const l of openListeners) l({ document: docV1 });
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. Both toggleGuardClause and flipIfUnless appear on `if !ready` (line 2, char 4)
+    const actionsV1 = await codeActionHandler!({
+      textDocument: { uri: fileUri },
+      range: {
+        start: { line: 2, character: 4 },
+        end: { line: 2, character: 6 },
+      },
+      context: { diagnostics: [], only: [CodeActionKind.RefactorRewrite] },
+    });
+    const titlesV1 = actionsV1.map((a) => a.title);
+    expect(titlesV1).toContain("Convert to modifier `if`");
+    expect(titlesV1).toContain("Flip `if` to `unless`");
+
+    // 2. Stale-AST guard: update openDocs to version 2 with `unless ready` without firing change event
+    const v2Code = [
+      "class Item < ApplicationRecord",
+      "  def check(ready)",
+      "    unless ready",
+      "      return",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    openDocs.set(fileUri, TextDocument.create(fileUri, "ruby", 2, v2Code));
+    const actionsV2 = await codeActionHandler!({
+      textDocument: { uri: fileUri },
+      range: {
+        start: { line: 2, character: 4 },
+        end: { line: 2, character: 10 },
+      },
+      context: { diagnostics: [], only: [CodeActionKind.RefactorRewrite] },
+    });
+    const titlesV2 = actionsV2.map((a) => a.title);
+    expect(titlesV2).toContain("Convert to modifier `unless`");
+    expect(titlesV2).toContain("Flip `unless` to `if`");
+    expect(titlesV2).not.toContain("Flip `if` to `unless`");
+
+    // 3. `prismcop/effectiveConfig` reports double-digit versions, config chain, source labels, and index stats
+    const cfgHandler = customRequests.get("prismcop/effectiveConfig");
+    expect(cfgHandler).toBeDefined();
+    const report = await cfgHandler!({ uri: fileUri });
+    expect(report.prismcopVersion).toBe("0.3.7");
+    expect(report.targetRubyVersion).toBe("3.10");
+    expect(report.targetRubyVersionSource).toContain("config/rubocop.yml");
+    expect(report.targetRailsVersion).toBe("7.10");
+    expect(report.targetRailsVersionSource).toContain("config/rubocop.yml");
+    expect(report.loadedConfigFiles).toContain("config/rubocop.yml");
+    expect(report.loadedConfigFiles).toContain("../.prismcop_todo.yml");
+    expect(report.totalCopCount).toBe(73);
+    expect(report.indexStats.schemaVersion).toBe(3);
+    expect(report.formatted).toContain("PrismCop Effective Config (v0.3.7)");
+    expect(report.formatted).toContain("3.10");
+    expect(report.formatted).toContain("7.10");
+
+    dispose();
+  });
 });

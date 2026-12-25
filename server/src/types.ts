@@ -79,8 +79,10 @@ export interface LintRule {
 export interface WorkspaceConfig {
   targetRubyVersion: number;
   targetRubyVersionParts?: RubyVersion | null;
+  targetRubyVersionSource?: string;
   targetRailsVersion?: number | null;
   targetRailsVersionParts?: RailsVersion | null;
+  targetRailsVersionSource?: string;
   excludePatterns: string[];
   excludeRegexps?: RegExp[];
   disabledRules: Set<string>;
@@ -90,6 +92,8 @@ export interface WorkspaceConfig {
   copIncludePatterns?: Map<string, string[]>;
   copOptions?: Map<string, Record<string, unknown>>;
   configDir?: string;
+  configFile?: string | null;
+  loadedConfigFiles?: string[];
   loadedConfigPaths?: ReadonlySet<string>;
   lintMode?: boolean;
 }

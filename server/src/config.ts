@@ -994,6 +994,7 @@ function parseRubocopYaml(
   parsed: Record<string, unknown> | null;
   fallbackRubyVersion: RubyVersion | null;
   fallbackRailsVersion: RailsVersion | null;
+  configFile: string | null;
   configDir: string;
   loadedConfigPaths: Set<string>;
 } {
@@ -1045,6 +1046,7 @@ function parseRubocopYaml(
     parsed: loaded.parsed,
     fallbackRubyVersion: loaded.fallbackRubyVersion,
     fallbackRailsVersion: loaded.fallbackRailsVersion,
+    configFile: existsSync(rootYaml) ? canonicalizePath(rootYaml) : null,
     configDir,
     loadedConfigPaths,
   };
@@ -1176,20 +1178,31 @@ function readGemfileRubyVersion(workspaceRoot: string): RubyVersion | null {
   );
 }
 
-function readFilesRubyVersionInDir(dir: string): RubyVersion | null {
+function readFilesRubyVersionWithSourceInDir(dir: string): {
+  version: RubyVersion | null;
+  source: string;
+} {
   const fromRubyVersion = readRubyVersionFile(dir);
-  if (fromRubyVersion !== null) return fromRubyVersion;
+  if (fromRubyVersion !== null) {
+    return { version: fromRubyVersion, source: ".ruby-version" };
+  }
 
   const fromToolVersions = readToolVersionsRubyVersion(dir);
-  if (fromToolVersions !== null) return fromToolVersions;
+  if (fromToolVersions !== null) {
+    return { version: fromToolVersions, source: ".tool-versions" };
+  }
 
   const fromGemfileLock = readGemfileLockRubyVersion(dir);
-  if (fromGemfileLock !== null) return fromGemfileLock;
+  if (fromGemfileLock !== null) {
+    return { version: fromGemfileLock, source: "Gemfile.lock (RUBY VERSION)" };
+  }
 
   const fromGemfile = readGemfileRubyVersion(dir);
-  if (fromGemfile !== null) return fromGemfile;
+  if (fromGemfile !== null) {
+    return { version: fromGemfile, source: "Gemfile" };
+  }
 
-  return null;
+  return { version: null, source: "unknown (default)" };
 }
 
 function extractYamlTargetRubyVersion(
@@ -1330,10 +1343,19 @@ function readGemfileRailsVersion(workspaceRoot: string): RailsVersion | null {
   );
 }
 
-function readFilesRailsVersionInDir(dir: string): RailsVersion | null {
+function readFilesRailsVersionWithSourceInDir(dir: string): {
+  version: RailsVersion | null;
+  source: string;
+} {
   const fromLock = readGemfileLockRailsVersion(dir);
-  if (fromLock !== null) return fromLock;
-  return readGemfileRailsVersion(dir);
+  if (fromLock !== null) {
+    return { version: fromLock, source: "Gemfile.lock" };
+  }
+  const fromGemfile = readGemfileRailsVersion(dir);
+  if (fromGemfile !== null) {
+    return { version: fromGemfile, source: "Gemfile" };
+  }
+  return { version: null, source: "unknown (default)" };
 }
 
 function extractYamlTargetRailsVersion(
@@ -1356,6 +1378,81 @@ function extractYamlTargetRailsVersion(
   return null;
 }
 
+function formatConfigSourceLabel(
+  workspaceRoot: string,
+  configFile: string | null | undefined,
+  keyName: "TargetRubyVersion" | "TargetRailsVersion"
+): string {
+  if (!configFile) return `.prismcop.yml (${keyName})`;
+  const rel = computeRelativePath(workspaceRoot, configFile);
+  const label = rel && !rel.startsWith("..") ? rel : path.basename(configFile);
+  return `${label} (${keyName})`;
+}
+
+function resolveTargetRailsVersionWithSource(
+  workspaceRoot: string,
+  settingsOverride?: string | number | RailsVersion | null,
+  parsedRubocop?: Record<string, unknown> | null,
+  fallbackRoot?: string,
+  fallbackRailsFromYaml?: RailsVersion | null,
+  configFile?: string | null
+): { version: RailsVersion | null; source: string } {
+  const fromSetting = parseRailsVersion(settingsOverride);
+  if (fromSetting !== null) {
+    return { version: fromSetting, source: "CLI / Setting override" };
+  }
+
+  let yamlFallback = fallbackRailsFromYaml ?? null;
+  let activeConfigFile = configFile;
+  let rubocop = parsedRubocop;
+  if (rubocop === undefined) {
+    const loaded = parseRubocopYaml(workspaceRoot);
+    rubocop = loaded.parsed;
+    yamlFallback = loaded.fallbackRailsVersion;
+    activeConfigFile = loaded.configFile;
+  }
+
+  const fromRubocop = extractYamlTargetRailsVersion(rubocop);
+  if (fromRubocop !== null) {
+    return {
+      version: fromRubocop,
+      source: formatConfigSourceLabel(
+        workspaceRoot,
+        activeConfigFile,
+        "TargetRailsVersion"
+      ),
+    };
+  }
+  if (!rubocop && yamlFallback !== null) {
+    return { version: yamlFallback, source: "broken-YAML fallback" };
+  }
+
+  const fromRootFiles = readFilesRailsVersionWithSourceInDir(workspaceRoot);
+  if (fromRootFiles.version !== null) return fromRootFiles;
+
+  if (
+    fallbackRoot &&
+    normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
+  ) {
+    const parentLoaded = parseRubocopYaml(fallbackRoot);
+    const fromParentRubocop = extractYamlTargetRailsVersion(parentLoaded.parsed);
+    if (fromParentRubocop !== null) {
+      return {
+        version: fromParentRubocop,
+        source: formatConfigSourceLabel(
+          workspaceRoot,
+          parentLoaded.configFile,
+          "TargetRailsVersion"
+        ),
+      };
+    }
+    const fromFallbackFiles = readFilesRailsVersionWithSourceInDir(fallbackRoot);
+    if (fromFallbackFiles.version !== null) return fromFallbackFiles;
+  }
+
+  return { version: null, source: "unknown (default)" };
+}
+
 /**
  * Resolves TargetRailsVersion as `{ major, minor }` in priority order:
  * 1. Explicit setting / CLI override (`targetRailsVersion`)
@@ -1372,38 +1469,13 @@ export function resolveTargetRailsVersionParts(
   fallbackRoot?: string,
   fallbackRailsFromYaml?: RailsVersion | null
 ): RailsVersion | null {
-  const fromSetting = parseRailsVersion(settingsOverride);
-  if (fromSetting !== null) return fromSetting;
-
-  let yamlFallback = fallbackRailsFromYaml ?? null;
-  let rubocop = parsedRubocop;
-  if (rubocop === undefined) {
-    const loaded = parseRubocopYaml(workspaceRoot);
-    rubocop = loaded.parsed;
-    yamlFallback = loaded.fallbackRailsVersion;
-  }
-
-  const fromRubocop = extractYamlTargetRailsVersion(rubocop);
-  if (fromRubocop !== null) return fromRubocop;
-  if (!rubocop && yamlFallback !== null) {
-    return yamlFallback;
-  }
-
-  const fromRootFiles = readFilesRailsVersionInDir(workspaceRoot);
-  if (fromRootFiles !== null) return fromRootFiles;
-
-  if (
-    fallbackRoot &&
-    normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
-  ) {
-    const parentRubocop = parseRubocopYaml(fallbackRoot).parsed;
-    const fromParentRubocop = extractYamlTargetRailsVersion(parentRubocop);
-    if (fromParentRubocop !== null) return fromParentRubocop;
-    const fromFallbackFiles = readFilesRailsVersionInDir(fallbackRoot);
-    if (fromFallbackFiles !== null) return fromFallbackFiles;
-  }
-
-  return null;
+  return resolveTargetRailsVersionWithSource(
+    workspaceRoot,
+    settingsOverride,
+    parsedRubocop,
+    fallbackRoot,
+    fallbackRailsFromYaml
+  ).version;
 }
 
 /**
@@ -1443,6 +1515,74 @@ function mapRubocopSeverity(raw: unknown): DiagnosticSeverity | null {
   }
 }
 
+function resolveTargetRubyVersionWithSource(
+  workspaceRoot: string,
+  settingsOverride?: string | number | RubyVersion | null,
+  parsedRubocop?: Record<string, unknown> | null,
+  fallbackRubyFromYaml?: number | RubyVersion | null,
+  fallbackRoot?: string,
+  configFile?: string | null
+): { version: RubyVersion | null; source: string } {
+  // 1. Explicit VS Code setting / CLI override
+  const fromSetting = parseRubyVersionParts(settingsOverride);
+  if (fromSetting !== null) {
+    return { version: fromSetting, source: "CLI / Setting override" };
+  }
+
+  // 2. .prismcop.yml / .rubocop.yml -> AllCops.TargetRubyVersion / TargetRubyVersion
+  let yamlFallback = parseRubyVersionParts(fallbackRubyFromYaml);
+  let activeConfigFile = configFile;
+  let rubocop = parsedRubocop;
+  if (rubocop === undefined) {
+    const loaded = parseRubocopYaml(workspaceRoot);
+    rubocop = loaded.parsed;
+    yamlFallback = parseRubyVersionParts(loaded.fallbackRubyVersion);
+    activeConfigFile = loaded.configFile;
+  }
+
+  const fromRubocop = extractYamlTargetRubyVersion(rubocop);
+  if (fromRubocop !== null) {
+    return {
+      version: fromRubocop,
+      source: formatConfigSourceLabel(
+        workspaceRoot,
+        activeConfigFile,
+        "TargetRubyVersion"
+      ),
+    };
+  }
+  if (!rubocop && yamlFallback !== null) {
+    return { version: yamlFallback, source: "broken-YAML fallback" };
+  }
+
+  // 3 & 4. .ruby-version, .tool-versions, Gemfile.lock, Gemfile in workspaceRoot
+  const fromRootFiles = readFilesRubyVersionWithSourceInDir(workspaceRoot);
+  if (fromRootFiles.version !== null) return fromRootFiles;
+
+  // Optional parent workspace root fallback (e.g. monorepo sub-package `.rubocop.yml`)
+  if (
+    fallbackRoot &&
+    normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
+  ) {
+    const parentRubocop = parseRubocopYaml(fallbackRoot);
+    const fromParentRubocop = extractYamlTargetRubyVersion(parentRubocop.parsed);
+    if (fromParentRubocop !== null) {
+      return {
+        version: fromParentRubocop,
+        source: formatConfigSourceLabel(
+          workspaceRoot,
+          parentRubocop.configFile,
+          "TargetRubyVersion"
+        ),
+      };
+    }
+    const fromFallbackFiles = readFilesRubyVersionWithSourceInDir(fallbackRoot);
+    if (fromFallbackFiles.version !== null) return fromFallbackFiles;
+  }
+
+  return { version: null, source: "unknown (default)" };
+}
+
 /**
  * Resolves TargetRubyVersion as `{ major, minor }` in strict priority order:
  * 1. Explicit VS Code setting / CLI override (`prismcop.targetRubyVersion`)
@@ -1459,42 +1599,13 @@ export function resolveTargetRubyVersionParts(
   fallbackRubyFromYaml?: number | RubyVersion | null,
   fallbackRoot?: string
 ): RubyVersion | null {
-  // 1. Explicit VS Code setting / CLI override
-  const fromSetting = parseRubyVersionParts(settingsOverride);
-  if (fromSetting !== null) return fromSetting;
-
-  // 2. .prismcop.yml / .rubocop.yml -> AllCops.TargetRubyVersion / TargetRubyVersion
-  let yamlFallback = parseRubyVersionParts(fallbackRubyFromYaml);
-  let rubocop = parsedRubocop;
-  if (rubocop === undefined) {
-    const loaded = parseRubocopYaml(workspaceRoot);
-    rubocop = loaded.parsed;
-    yamlFallback = parseRubyVersionParts(loaded.fallbackRubyVersion);
-  }
-
-  const fromRubocop = extractYamlTargetRubyVersion(rubocop);
-  if (fromRubocop !== null) return fromRubocop;
-  if (!rubocop && yamlFallback !== null) {
-    return yamlFallback;
-  }
-
-  // 3 & 4. .ruby-version, .tool-versions, Gemfile.lock, Gemfile in workspaceRoot
-  const fromRootFiles = readFilesRubyVersionInDir(workspaceRoot);
-  if (fromRootFiles !== null) return fromRootFiles;
-
-  // Optional parent workspace root fallback (e.g. monorepo sub-package `.rubocop.yml`)
-  if (
-    fallbackRoot &&
-    normalizePathKey(fallbackRoot) !== normalizePathKey(workspaceRoot)
-  ) {
-    const parentRubocop = parseRubocopYaml(fallbackRoot);
-    const fromParentRubocop = extractYamlTargetRubyVersion(parentRubocop.parsed);
-    if (fromParentRubocop !== null) return fromParentRubocop;
-    const fromFallbackFiles = readFilesRubyVersionInDir(fallbackRoot);
-    if (fromFallbackFiles !== null) return fromFallbackFiles;
-  }
-
-  return null;
+  return resolveTargetRubyVersionWithSource(
+    workspaceRoot,
+    settingsOverride,
+    parsedRubocop,
+    fallbackRubyFromYaml,
+    fallbackRoot
+  ).version;
 }
 
 /**
@@ -1554,6 +1665,7 @@ export function loadWorkspaceConfig(
     parsed: rubocop,
     fallbackRubyVersion,
     fallbackRailsVersion,
+    configFile,
     configDir,
     loadedConfigPaths,
   } = parseRubocopYaml(
@@ -1565,26 +1677,50 @@ export function loadWorkspaceConfig(
     options?.ignoreInheritBasenames,
     options?.fallbackRoot
   );
-  const targetRubyVersionParts = resolveTargetRubyVersionParts(
+  const rubyResolved = resolveTargetRubyVersionWithSource(
     workspaceRoot,
     settingsOverride,
     rubocop,
     fallbackRubyVersion,
-    options?.fallbackRoot
+    options?.fallbackRoot,
+    configFile
   );
+  const targetRubyVersionParts = rubyResolved.version;
+  const targetRubyVersionSource = rubyResolved.source;
   const targetRubyVersion = targetRubyVersionParts
     ? rubyVersionToNumber(targetRubyVersionParts)
     : DEFAULT_TARGET_RUBY_VERSION;
-  const targetRailsVersionParts = resolveTargetRailsVersionParts(
+  const railsResolved = resolveTargetRailsVersionWithSource(
     workspaceRoot,
     options?.targetRailsVersion,
     rubocop,
     options?.fallbackRoot,
-    fallbackRailsVersion
+    fallbackRailsVersion,
+    configFile
   );
+  const targetRailsVersionParts = railsResolved.version;
+  const targetRailsVersionSource = railsResolved.source;
   const targetRailsVersion = targetRailsVersionParts
     ? railsVersionToNumber(targetRailsVersionParts)
     : null;
+
+  const loadedConfigFiles: string[] = [];
+  const baseForDisplay = configFile ? path.dirname(configFile) : workspaceRoot;
+  if (configFile) {
+    loadedConfigFiles.push(
+      computeRelativePath(workspaceRoot, configFile) || path.basename(configFile)
+    );
+  }
+  const configFileKey = configFile ? normalizePathKey(configFile) : null;
+  for (const loadedPath of loadedConfigPaths) {
+    if (configFileKey && loadedPath === configFileKey) continue;
+    if (!existsSync(loadedPath)) continue;
+    const display =
+      computeRelativePath(baseForDisplay, loadedPath) || path.basename(loadedPath);
+    if (!loadedConfigFiles.includes(display)) {
+      loadedConfigFiles.push(display);
+    }
+  }
 
   const excludePatterns: string[] = [];
   const excludeRegexps: RegExp[] = [];
@@ -1640,8 +1776,10 @@ export function loadWorkspaceConfig(
   return {
     targetRubyVersion,
     targetRubyVersionParts,
+    targetRubyVersionSource,
     targetRailsVersion,
     targetRailsVersionParts,
+    targetRailsVersionSource,
     excludePatterns,
     excludeRegexps,
     disabledRules,
@@ -1651,6 +1789,8 @@ export function loadWorkspaceConfig(
     copIncludePatterns,
     copOptions,
     configDir,
+    configFile,
+    loadedConfigFiles,
     loadedConfigPaths,
   };
 }

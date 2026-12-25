@@ -1074,7 +1074,7 @@ export async function findSymbolReferences(
     projectRoot,
     position,
     projectIndex,
-    { includeViewTargets: false }
+    { includeViewTargets: false, followDelegates: false }
   );
   if (!resolved || resolved.matches.length === 0) return [];
 

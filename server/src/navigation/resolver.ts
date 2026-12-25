@@ -21,9 +21,14 @@ import {
 } from "./railsViews.js";
 import { modelTableNameCandidates } from "./schemaParser.js";
 import type { ProjectSymbolIndex } from "./symbolIndex.js";
-import { filePathToUri, type IndexedSymbol } from "./types.js";
+import {
+  filePathToUri,
+  type IndexedSchemaTable,
+  type IndexedSymbol,
+} from "./types.js";
 
 const MAX_HIERARCHY_DEPTH = 8;
+const MAX_DELEGATE_DEPTH = 4;
 const MAX_FALLBACK_RESULTS = 20;
 
 const ASSOCIATION_METHODS = new Set([
@@ -1377,6 +1382,252 @@ export interface ResolveSymbolOptions {
    * resolve to their Ruby method symbol instead of synthetic view targets.
    */
   includeViewTargets?: boolean;
+  /**
+   * When `true` (default), `delegate :foo, to: :bar` symbols jump through
+   * statically to the target method or `db/schema.rb` column (cycle-guarded,
+   * max depth 4). Set to `false` for Find All References / Rename.
+   */
+  followDelegates?: boolean;
+}
+
+export interface ModelSchemaCardData {
+  table: IndexedSchemaTable;
+  schemaUri: string;
+  schemaRelativePath: string;
+}
+
+/**
+ * Checks whether a single `class` symbol is a concrete ActiveRecord model and
+ * resolves its matching `db/schema.rb` table (explicit `table_name` first, then
+ * pluralized snake_case candidates). Skips `self.abstract_class = true` classes.
+ */
+export function resolveModelSchemaCard(
+  classSym: IndexedSymbol,
+  projectRoot: string,
+  index: ProjectSymbolIndex,
+  lazyFlags?: { tableName?: string; abstractClass?: boolean }
+): ModelSchemaCardData | null {
+  if (classSym.kind !== "class" || index.schemaTablesByName.size === 0) {
+    return null;
+  }
+
+  const metas = index.classesByQualifiedName.get(classSym.qualifiedName) ?? [];
+  if (lazyFlags?.abstractClass === true || metas.some((m) => m.abstractClass === true)) {
+    return null;
+  }
+
+  // Determine whether class inherits from ApplicationRecord / ActiveRecord::Base
+  let inheritsAR = false;
+  const visited = new Set<string>();
+  let currentClass: string | null = classSym.qualifiedName;
+  let depth = 0;
+
+  while (
+    currentClass &&
+    depth < MAX_HIERARCHY_DEPTH &&
+    !visited.has(currentClass)
+  ) {
+    depth++;
+    visited.add(currentClass);
+    const curMetas = index.classesByQualifiedName.get(currentClass) ?? [];
+    const parentSegs = currentClass.split("::").slice(0, -1);
+
+    let nextSuper: string | null = null;
+    for (const meta of curMetas) {
+      if (!meta.superclass) continue;
+      const cleanSuper = meta.superclass.replace(/^::/, "");
+      if (
+        cleanSuper === "ApplicationRecord" ||
+        cleanSuper === "ActiveRecord::Base"
+      ) {
+        inheritsAR = true;
+        nextSuper = null;
+        break;
+      }
+      const resolvedSuper = resolveClassQualifiedName(
+        meta.superclass,
+        parentSegs,
+        index
+      );
+      if (resolvedSuper) {
+        nextSuper = resolvedSuper;
+        break;
+      }
+    }
+    if (inheritsAR) break;
+    currentClass = nextSuper;
+  }
+
+  const inModelsDir = normalizePosixPath(classSym.relativePath).startsWith(
+    "app/models/"
+  );
+  if (!inheritsAR && !inModelsDir) {
+    return null;
+  }
+
+  const candidateTables: string[] = [];
+  for (const meta of metas) {
+    if (meta.tableName && !candidateTables.includes(meta.tableName)) {
+      candidateTables.push(meta.tableName);
+    }
+  }
+  if (lazyFlags?.tableName && !candidateTables.includes(lazyFlags.tableName)) {
+    candidateTables.push(lazyFlags.tableName);
+  }
+  for (const candidate of modelTableNameCandidates(classSym.qualifiedName)) {
+    if (!candidateTables.includes(candidate)) {
+      candidateTables.push(candidate);
+    }
+  }
+
+  for (const tableName of candidateTables) {
+    const table = index.getSchemaTable(tableName);
+    if (!table) continue;
+    const schemaAbs =
+      process.platform !== "win32" && isWindowsDrivePath(projectRoot)
+        ? `${normalizePosixPath(projectRoot).replace(/\/+$/, "")}/db/schema.rb`
+        : canonicalizePath(path.join(projectRoot, "db", "schema.rb"));
+    return {
+      table,
+      schemaUri: filePathToUri(schemaAbs),
+      schemaRelativePath: "db/schema.rb",
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Statically follows a `delegate :foo, to: :bar` symbol to its underlying
+ * singleton method (`to: :class`), associated model's instance method, or
+ * associated model's `db/schema.rb` column (cycle-guarded, max depth 4).
+ * Returns the target symbol(s) with transient `delegateFrom` breadcrumb metadata,
+ * or `null` when unresolved.
+ */
+export function resolveDelegateTarget(
+  originSym: IndexedSymbol,
+  projectRoot: string,
+  index: ProjectSymbolIndex,
+  overrideDelegateTo?: { receiver: string; targetMethod: string },
+  maxDepth: number = MAX_DELEGATE_DEPTH
+): IndexedSymbol[] | null {
+  const originBreadcrumb = {
+    qualifiedName: originSym.qualifiedName,
+    relativePath: originSym.relativePath,
+    uri: originSym.uri,
+    line: originSym.range.start.line,
+  };
+
+  const visited = new Set<string>([originSym.qualifiedName]);
+  const state = { hitCycle: false };
+
+  const follow = (
+    sym: IndexedSymbol,
+    dt: { receiver: string; targetMethod: string },
+    depth: number
+  ): IndexedSymbol[] | null => {
+    if (depth >= maxDepth) {
+      state.hitCycle = true;
+      return null;
+    }
+    if (!sym.containerName) return null;
+
+    const cleanReceiver = dt.receiver.replace(/^@+/, "");
+    const targetMethod = dt.targetMethod;
+    if (!cleanReceiver || !targetMethod) return null;
+
+    let candidates: IndexedSymbol[] = [];
+
+    if (cleanReceiver === "class") {
+      candidates = resolveMethodOnHierarchy(
+        sym.containerName,
+        targetMethod,
+        "singleton",
+        index
+      );
+    } else {
+      // Match `belongs_to` / `has_one` association on the owning class (and its MRO/concerns)
+      const assocMatches = resolveMethodOnHierarchy(
+        sym.containerName,
+        cleanReceiver,
+        "instance",
+        index
+      );
+      const assoc = assocMatches.find(
+        (m) =>
+          m.kind === "association" &&
+          Boolean(m.targetClassName) &&
+          (m.signature.startsWith("belongs_to ") ||
+            m.signature.startsWith("has_one "))
+      );
+      const rawTargetClass = assoc?.targetClassName;
+      if (!rawTargetClass) {
+        return null;
+      }
+
+      const nsSegments = sym.containerName.split("::");
+      const targetClassQName = resolveClassQualifiedName(
+        rawTargetClass,
+        nsSegments,
+        index
+      );
+      if (!targetClassQName) {
+        return null;
+      }
+
+      candidates = resolveMethodOnHierarchy(
+        targetClassQName,
+        targetMethod,
+        "instance",
+        index
+      );
+      if (candidates.length === 0) {
+        candidates = resolveSchemaColumnForClass(
+          targetClassQName,
+          targetMethod,
+          projectRoot,
+          index
+        );
+      }
+    }
+
+    if (candidates.length === 0) return null;
+
+    const out: IndexedSymbol[] = [];
+    for (const cand of candidates) {
+      if (visited.has(cand.qualifiedName)) {
+        // Cycle detected (e.g. A -> B -> A): block infinite recursion
+        state.hitCycle = true;
+        continue;
+      }
+      if (cand.delegateTo) {
+        visited.add(cand.qualifiedName);
+        const beforeCycle = state.hitCycle;
+        state.hitCycle = false;
+        const chained = follow(cand, cand.delegateTo, depth + 1);
+        const innerHitCycle = state.hitCycle;
+        state.hitCycle = beforeCycle || innerHitCycle;
+        if (chained && chained.length > 0) {
+          out.push(...chained);
+          continue;
+        }
+        if (innerHitCycle) {
+          // Do not land partway inside a delegate cycle; fall back to origin line
+          continue;
+        }
+      }
+      out.push({
+        ...cand,
+        delegateFrom: originBreadcrumb,
+      });
+    }
+
+    return out.length > 0 ? dedupeSymbols(out) : null;
+  };
+
+  const initialDt = overrideDelegateTo ?? originSym.delegateTo;
+  if (!initialDt) return null;
+  return follow(originSym, initialDt, 0);
 }
 
 /**
@@ -1392,10 +1643,31 @@ export function resolveSymbolAtPosition(
   options: ResolveSymbolOptions = {}
 ): ResolutionResult | null {
   const includeViewTargets = options.includeViewTargets ?? true;
+  const followDelegates = options.followDelegates ?? true;
   const offset = parsed.mapper.positionToByteOffsetStrict(position);
   if (offset === null) return null;
   const hit = findCursorHit(parsed.result.value, parsed.mapper, offset);
   if (!hit) return null;
+
+  const finalize = (matches: IndexedSymbol[]): ResolutionResult | null => {
+    if (matches.length === 0) return null;
+    if (!followDelegates) {
+      return { originRange, matches };
+    }
+    const resolved: IndexedSymbol[] = [];
+    for (const sym of matches) {
+      if (sym.delegateTo) {
+        const delegated = resolveDelegateTarget(sym, projectRoot, projectIndex);
+        if (delegated && delegated.length > 0) {
+          resolved.push(...delegated);
+          continue;
+        }
+      }
+      resolved.push(sym);
+    }
+    const deduped = dedupeSymbols(resolved);
+    return deduped.length > 0 ? { originRange, matches: deduped } : null;
+  };
 
   const originRange = parsed.mapper.byteRangeToLspRange(
     hit.originLoc.startOffset,
@@ -1439,7 +1711,7 @@ export function resolveSymbolAtPosition(
       enclosingClass,
       projectIndex
     );
-    return fallback.length > 0 ? { originRange, matches: fallback } : null;
+    return finalize(fallback);
   }
 
   // 2b. Rails callback symbol (`before_action :load_order` -> `def load_order`)
@@ -1453,7 +1725,7 @@ export function resolveSymbolAtPosition(
         projectIndex
       );
       if (hierarchyHits.length > 0) {
-        return { originRange, matches: hierarchyHits };
+        return finalize(hierarchyHits);
       }
     }
     const fallback = rankFallbackMatches(
@@ -1464,7 +1736,7 @@ export function resolveSymbolAtPosition(
       enclosingClass,
       projectIndex
     );
-    return fallback.length > 0 ? { originRange, matches: fallback } : null;
+    return finalize(fallback);
   }
 
   // 2d. Rails `render` view / partial literal jump
@@ -1504,7 +1776,7 @@ export function resolveSymbolAtPosition(
           s.kind === "scope")
     );
     if (exact.length > 0) {
-      return { originRange, matches: exact };
+      return finalize(exact);
     }
     const enclosingClass = hit.namespaces.join("::");
     if (enclosingClass) {
@@ -1515,7 +1787,7 @@ export function resolveSymbolAtPosition(
         mode,
         projectIndex
       );
-      if (direct.length > 0) return { originRange, matches: direct };
+      if (direct.length > 0) return finalize(direct);
     }
     return null;
   }
@@ -1536,7 +1808,7 @@ export function resolveSymbolAtPosition(
       projectIndex,
       { skipSelf: true }
     );
-    return matches.length > 0 ? { originRange, matches } : null;
+    return finalize(matches);
   }
 
   // 5. Method calls (`CallNode`)
@@ -1567,7 +1839,7 @@ export function resolveSymbolAtPosition(
           projectIndex
         );
         if (initMatches.length > 0) {
-          return { originRange, matches: initMatches };
+          return finalize(initMatches);
         }
         const clsMatches = resolveConstantSymbols(
           recvRaw,
@@ -1575,7 +1847,7 @@ export function resolveSymbolAtPosition(
           projectIndex
         );
         if (clsMatches.length > 0) {
-          return { originRange, matches: clsMatches };
+          return finalize(clsMatches);
         }
       }
 
@@ -1586,7 +1858,7 @@ export function resolveSymbolAtPosition(
         projectIndex
       );
       if (singletonMatches.length > 0) {
-        return { originRange, matches: singletonMatches };
+        return finalize(singletonMatches);
       }
     }
 
@@ -1598,7 +1870,7 @@ export function resolveSymbolAtPosition(
       enclosingClass,
       projectIndex
     );
-    return fallback.length > 0 ? { originRange, matches: fallback } : null;
+    return finalize(fallback);
   }
 
   // 5b. Explicit `self` receiver or receiverless call (`validate_totals`, `self.process`)
@@ -1617,7 +1889,7 @@ export function resolveSymbolAtPosition(
         projectIndex
       );
       if (hierarchyHits.length > 0) {
-        return { originRange, matches: hierarchyHits };
+        return finalize(hierarchyHits);
       }
 
       if (primaryMode === "instance") {
@@ -1628,7 +1900,7 @@ export function resolveSymbolAtPosition(
           projectIndex
         );
         if (schemaHits.length > 0) {
-          return { originRange, matches: schemaHits };
+          return finalize(schemaHits);
         }
       }
     }
@@ -1652,7 +1924,7 @@ export function resolveSymbolAtPosition(
       enclosingClass,
       projectIndex
     );
-    return fallback.length > 0 ? { originRange, matches: fallback } : null;
+    return finalize(fallback);
   }
 
   // 5c. Lightweight local/ivar/constructor receiver inference
@@ -1710,7 +1982,7 @@ export function resolveSymbolAtPosition(
         projectIndex
       );
       if (inferredHits.length > 0) {
-        return { originRange, matches: inferredHits };
+        return finalize(inferredHits);
       }
 
       const schemaHits = resolveSchemaColumnForClass(
@@ -1720,7 +1992,7 @@ export function resolveSymbolAtPosition(
         projectIndex
       );
       if (schemaHits.length > 0) {
-        return { originRange, matches: schemaHits };
+        return finalize(schemaHits);
       }
     }
   }
@@ -1744,5 +2016,5 @@ export function resolveSymbolAtPosition(
     enclosingClass,
     projectIndex
   );
-  return fallback.length > 0 ? { originRange, matches: fallback } : null;
+  return finalize(fallback);
 }

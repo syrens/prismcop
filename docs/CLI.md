@@ -38,6 +38,12 @@ prismcop --auto-correct app/
 # Force 4 worker threads without reading/writing the cache
 prismcop --no-cache --parallel 4 app/
 
+# Output SARIF 2.1.0 JSON for GitHub Code Scanning / PR annotations
+prismcop --format sarif . > prismcop.sarif
+
+# Output zero-ANSI single-line compact format for coding-agent loops & problem matchers
+prismcop --format compact .
+
 # Output GitHub Actions annotations (auto-enabled when GITHUB_ACTIONS=true)
 prismcop --format github .
 
@@ -61,7 +67,7 @@ cat app/models/user.rb | prismcop --stdin app/models/user.rb
 | Flag                     | Alias | Values / Default                                    | Description                                                                                                       |
 | :----------------------- | :---- | :-------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------- |
 | `[paths...]`             | —     | Default: `.`                                        | Files or directories to scan (`.rb`, `.rake`, `Gemfile`, `Rakefile`, `.ru`, `.gemspec`).                          |
-| `--format`               | `-f`  | `text` \| `json` \| `github` (default: `text`)      | Output formatter. Auto-switches to `github` when `GITHUB_ACTIONS=true` and `-f` is omitted.                       |
+| `--format`               | `-f`  | `text` \| `json` \| `github` \| `sarif` \| `compact` (default: `text`) | Output formatter. Auto-switches to `github` when `GITHUB_ACTIONS=true` and `-f` is omitted. |
 | `--auto-correct`         | `-a`  | Boolean (`false`)                                   | Apply safe auto-fixes in-place to scanned files (automatically bypasses cache).                                   |
 | `--auto-gen-config`      | —     | Boolean (`false`)                                   | Scan ignoring existing `.prismcop_todo.yml`, generate deterministic `.prismcop_todo.yml` (never silencing `Lint/Syntax`), and safely wire `inherit_from` in `.prismcop.yml`. Exits `0` on success, `1` on `Lint/Syntax` or I/O errors. |
 | `--only`                 | —     | Comma-separated cops                                | Run only specified cops or departments (e.g., `--only Performance/Detect,Lint/Syntax`).                           |
@@ -75,7 +81,7 @@ cat app/models/user.rb | prismcop --stdin app/models/user.rb
 | `--parallel`             | —     | Positive integer (default: auto)                    | Number of `worker_threads` workers. Auto-activates `min(CPUs, 8)` at `>= 32` uncached files; pass `1` to disable. |
 | `--no-color`             | —     | Boolean (`false`)                                   | Disable ANSI colors in `text` output (auto-disabled when stdout is not a TTY).                                    |
 | `--stdin`                | —     | `<filename>`                                        | Read Ruby source from `stdin` using `<filename>` as the virtual path.                                             |
-| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.6` and exit `0`.                                                                             |
+| `--version`              | `-v`  | —                                                   | Print `PrismCop v0.3.7` and exit `0`.                                                                             |
 | `--help`                 | `-h`  | —                                                   | Print CLI usage and exit `0`.                                                                                     |
 
 ---

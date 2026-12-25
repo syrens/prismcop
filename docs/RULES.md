@@ -1,6 +1,6 @@
 # PrismCop Rules & Version Compatibility Reference
 
-PrismCop ships **69 RuboCop-compatible cops across 11 departments** (68 AST/layout rules + real-time `Lint/Syntax`), with cached automatic Ruby (`1.8`–`4.0+`) and Rails (`3.2`–`8.x`) version gating.
+PrismCop ships **73 RuboCop-compatible cops across 11 departments** (72 AST/layout rules + real-time `Lint/Syntax`), with cached automatic Ruby (`1.8`–`4.0+`) and Rails (`3.2`–`8.x`) version gating.
 
 ---
 
@@ -16,13 +16,13 @@ PrismCop ships **69 RuboCop-compatible cops across 11 departments** (68 AST/layo
 | **Ruby `2.3`–`2.6`**  | Enables `Style/FrozenStringLiteralComment` (`>= 2.3`), `SyntaxCompat/NumberedParameters`, `SyntaxCompat/PatternMatching`, `SyntaxCompat/EndlessMethod`, `SyntaxCompat/HashValueOmission`, `Security/YAMLLoad`.                                                                      |
 | **Ruby `2.7`–`3.0`**  | Enables `SyntaxCompat/EndlessMethod` (`<= 2.7`), `SyntaxCompat/HashValueOmission` (`<= 3.0`), `Security/YAMLLoad` (`<= 3.0`).                                                                                                                                                       |
 | **Ruby `3.1`–`4.0+`** | All modern Ruby `3.x`/`4.0+` syntax (`it`, `&` forwarding, endless methods, pattern matching) accepted with zero false compatibility warnings; Psych 4 `YAML.load` safe by default (`Security/YAMLLoad` skipped).                                                                   |
-| **Rails `3.2`**       | Skips `Rails/FindBy` (`>= 4.0`), `Rails/FindByOrAssignmentMemoization` (`>= 4.0`), `Rails/WhereNot` (`>= 4.0`), `Rails/PermitAllParameters` (`>= 4.0`), `Rails/SaveBang` `.update!` (`>= 4.0`), `Rails/EnumHash` (`>= 4.1`), `Rails/HttpPositionalArguments` (`>= 5.0`), and `Rails/RedirectBackOrTo` (`>= 7.0`). |
-| **Rails `4.0`–`6.1`** | Enables `Rails/FindBy`, `Rails/FindByOrAssignmentMemoization`, `Rails/WhereNot`, `Rails/PermitAllParameters`, `Rails/EnumHash` (`>= 4.1`), and `Rails/HttpPositionalArguments` (`>= 5.0`); skips `Rails/RedirectBackOrTo` (`>= 7.0`). |
-| **Rails `7.0`–`8.x`** | Enables full `Rails/*` suite including `Rails/RedirectBackOrTo` (`>= 7.0`) and Rails 7+/8 positional `enum :status, [...]`. |
+| **Rails `3.2`**       | Skips `Rails/FindBy` (`>= 4.0`), `Rails/FindByOrAssignmentMemoization` (`>= 4.0`), `Rails/WhereNot` (`>= 4.0`), `Rails/PermitAllParameters` (`>= 4.0`), `Rails/SaveBang` `.update!` (`>= 4.0`), `Rails/EnumHash` (`>= 4.1`), `Rails/HttpPositionalArguments` (`>= 5.0`), `Rails/RedirectBackOrTo` (`>= 7.0`), and `Rails/StrongParametersExpect` (`>= 8.0`). |
+| **Rails `4.0`–`6.1`** | Enables `Rails/PluckInWhere`, `Rails/FindBy`, `Rails/FindByOrAssignmentMemoization`, `Rails/WhereNot`, `Rails/PermitAllParameters`, `Rails/EnumHash` (`>= 4.1`), and `Rails/HttpPositionalArguments` (`>= 5.0`); skips `Rails/RedirectBackOrTo` (`>= 7.0`) and `Rails/StrongParametersExpect` (`>= 8.0`). |
+| **Rails `7.0`–`8.x`** | Enables `Rails/RedirectBackOrTo` (`>= 7.0`), Rails 7+/8 positional `enum :status, [...]`, and `Rails/StrongParametersExpect` (`>= 8.0`). |
 
 ---
 
-## Included Rules (`v0.3.6` — 69 Total Cops across 11 Departments: 68 Rules + `Lint/Syntax`)
+## Included Rules (`v0.3.7` — 73 Total Cops across 11 Departments: 72 Rules + `Lint/Syntax`)
 
 ### `SyntaxCompat/*` — Multi-Ruby Compatibility Guards (6)
 
@@ -53,13 +53,14 @@ PrismCop ships **69 RuboCop-compatible cops across 11 departments** (68 AST/layo
 | `Layout/TrailingWhitespace` | All         | Flags trailing spaces/tabs on lines (ignoring multiline string/heredoc interiors while still flagging heredoc opener lines). | Safe (removes trailing whitespace)                  | —                                            |
 | `Layout/TrailingEmptyLines` | All         | Ensures non-empty files end with exactly one trailing newline (`\n`).                                                        | Safe (adds missing / trims extra trailing newlines) | [Guide](cops/layout/trailing_empty_lines.md) |
 
-### `Performance/*` — Allocation & Traversal Optimizations (3)
+### `Performance/*` — Allocation & Traversal Optimizations (4)
 
-| Rule                  | Target Ruby | Description                                                              | Auto-Fix                                                                 |
-| :-------------------- | :---------- | :----------------------------------------------------------------------- | :----------------------------------------------------------------------- |
-| `Performance/Detect`  | All         | Flags `select`/`find_all` chained with `.first` or `.last` (0-arg).      | Safe (`detect` for `.first`); Unsafe (`reverse_each.detect` for `.last`) |
-| `Performance/Count`   | All         | Flags `select`/`reject` chained with `.count`/`.size`/`.length` (0-arg). | Safe (`count` for `select`)                                              |
-| `Performance/FlatMap` | `>= 1.9`    | Flags `map`/`collect` chained with `.flatten(1)`.                        | Safe (`flat_map`)                                                        |
+| Rule                     | Target Ruby | Description                                                              | Auto-Fix                                                                 | Guide                                         |
+| :----------------------- | :---------- | :----------------------------------------------------------------------- | :----------------------------------------------------------------------- | :-------------------------------------------- |
+| `Performance/Detect`     | All         | Flags `select`/`find_all` chained with `.first` or `.last` (0-arg).      | Safe (`detect` for `.first`); Unsafe (`reverse_each.detect` for `.last`) | —                                             |
+| `Performance/Count`      | All         | Flags `select`/`reject` chained with `.count`/`.size`/`.length` (0-arg). | Safe (`count` for `select`)                                              | —                                             |
+| `Performance/FlatMap`    | `>= 1.9`    | Flags `map`/`collect` chained with `.flatten(1)`.                        | Safe (`flat_map`)                                                        | —                                             |
+| `Performance/MapCompact` | `>= 2.7`    | Flags `map`/`collect` (with block or `&:sym`) chained with `.compact`.   | Unsafe (`filter_map`)                                                    | [Guide](cops/performance/map_compact.md)      |
 
 ### `Lint/*` — Bug, Unused Code, Syntax & Debug Traps (18)
 
@@ -84,7 +85,7 @@ PrismCop ships **69 RuboCop-compatible cops across 11 departments** (68 AST/layo
 | `Lint/UselessAssignment`            | Flags local variable assignments never read before scope exit or reassignment.                                                 | —                                                                        | [Guide](cops/lint/useless_assignment.md)                 |
 | `Lint/Void`                         | Flags pure literals, variable reads, and non-mutating binary expressions used in void context.                                 | —                                                                        | [Guide](cops/lint/void.md)                               |
 
-### `Rails/*` — ActiveRecord, Security, Performance & Correctness (23)
+### `Rails/*` — ActiveRecord, Security, Performance & Correctness (26)
 
 | Rule                                  | Target Rails | Description                                                                                                              | Auto-Fix                                                                                             | Guide                                                     |
 | :------------------------------------ | :----------- | :----------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- | :-------------------------------------------------------- |
@@ -98,7 +99,10 @@ PrismCop ships **69 RuboCop-compatible cops across 11 departments** (68 AST/layo
 | `Rails/MultipleRoutePaths`            | All          | Flags route calls in `config/routes.rb` / `config/routes/**/*.rb` passing multiple path arguments or path arrays.        | —                                                                                                    | [Guide](cops/rails/multiple_route_paths.md)               |
 | `Rails/NegateInclude`                 | `>= 3.1`     | Flags `!collection.include?(item)` on Rails projects in favor of `collection.exclude?(item)`.                            | Safe (`.exclude?(...)`)                                                                              | [Guide](cops/rails/negate_include.md)                     |
 | `Rails/Pluck`                         | `>= 3.2`     | Flags `.map(&:attr)`, `.map { \|x\| x.attr }`, and `.map { \|x\| x[:col] }` on ActiveRecord scopes.                      | Unsafe (`.pluck(:attr)`)                                                                             | [Guide](cops/rails/pluck.md)                              |
+| `Rails/PluckInWhere`                  | `>= 3.2`     | Flags `.pluck(:col)` inside `.where(...)` / `.where.not(...)` / `IN (?)` in favor of `.select(:col)` subquery.           | Safe (constant-rooted); Unsafe (var/method receiver)                                                 | [Guide](cops/rails/pluck_in_where.md)                     |
 | `Rails/RedirectBackOrTo`              | `>= 7.0`     | Prefers `redirect_back_or_to(...)` over `redirect_back(fallback_location: ...)` in Rails 7+.                             | Safe (`redirect_back_or_to(...)`)                                                                    | [Guide](cops/rails/redirect_back_or_to.md)                |
+| `Rails/ReversibleMigration`           | All          | Flags irreversible migration calls (`execute`, `change_column`, typeless `remove_column`, etc.) inside `def change`.     | —                                                                                                    | [Guide](cops/rails/reversible_migration.md)               |
+| `Rails/StrongParametersExpect`        | `>= 8.0`     | Flags `params.require(:key).permit(...)` in Rails 8+ in favor of type-safe `params.expect(key: [...])`.                  | —                                                                                                    | [Guide](cops/rails/strong_parameters_expect.md)           |
 | `Rails/WhereExists`               | All          | Flags `.where(...).exists?`, `.where(...).any?`, and `.where(...).present?`.                                             | Safe (Hash/Array `.where(...).exists?` → `.exists?(...)`); Unsafe (multi-arg SQL → `exists?([...])`) | [Guide](cops/rails/where_exists.md)                  |
 | `Rails/WhereNot`                  | `>= 4.0`     | Flags raw SQL negation in `.where(...)` (`IS NOT NULL`, `!= ?`, `<> ?`) in favor of `.where.not(...)`.                   | Safe (`IS NOT NULL` → `.where.not(col: nil)`); Unsafe (`!= ?`/`<> ?` → `.where.not(col: val)`)       | [Guide](cops/rails/where_not.md)                     |
 | `Rails/HttpPositionalArguments`   | `>= 5.0`     | Flags Rails 4-style positional hash args in HTTP test helpers (`get`, `post`, etc.) in `spec/**/*` and `test/**/*`.      | Safe (`params: { ... }`, `headers: { ... }`)                                                         | [Guide](cops/rails/http_positional_arguments.md)     |

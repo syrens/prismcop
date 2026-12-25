@@ -624,7 +624,8 @@ export function registerServerHandlers(
         const result = await workspaceManager.getDefinition(
           uri,
           params.position,
-          { version: latestDoc.version, text: latestDoc.getText() }
+          { version: latestDoc.version, text: latestDoc.getText() },
+          findOpenDocumentText
         );
         hasShownPrismLoadError = false;
         return result;
@@ -788,6 +789,17 @@ export function registerServerHandlers(
         const result = await workspaceManager.generateTodoBaseline(targetUri);
         revalidateAllOpenDocuments();
         return result;
+      }
+    );
+
+    connection.onRequest(
+      "prismcop/effectiveConfig",
+      async (params?: { uri?: string }) => {
+        const targetUri =
+          typeof params?.uri === "string" && params.uri.length > 0
+            ? params.uri
+            : undefined;
+        return workspaceManager.getEffectiveConfigReport(targetUri);
       }
     );
   }

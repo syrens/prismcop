@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pkg from "../../package.json";
 import {
   type CodeAction,
   CodeActionKind,
@@ -25,6 +26,7 @@ import {
   findProjectRoot,
   isFileExcluded,
   isPathInside,
+  isRailsContext,
   loadWorkspaceConfig,
   normalizePathKey,
   normalizePosixPath,
@@ -33,26 +35,35 @@ import {
   railsVersionToNumber,
   rubyVersionToNumber,
 } from "./config.js";
-import { LintEngine } from "./engine.js";
+import { isRuleActive, LintEngine } from "./engine.js";
 import {
   applyFixes,
   FixerStore,
   selectNonOverlappingFixes,
 } from "./fixer.js";
+import { INDEX_CACHE_SCHEMA_VERSION } from "./navigation/diskCache.js";
 import {
+  extractClassSchemaFlagsFromSource,
   extractLeadingDocComment,
   extractSourcePreview,
+  parseDelegateMetadataFromText,
 } from "./navigation/extractor.js";
 import {
   buildDefinitionLinks,
   buildHover,
+  type HoverSchemaCard,
   searchWorkspaceSymbols,
 } from "./navigation/providers.js";
 import { findSymbolReferences } from "./navigation/references.js";
 import { prepareRenameSymbol, renameSymbol } from "./navigation/rename.js";
-import { resolveSymbolAtPosition } from "./navigation/resolver.js";
+import {
+  resolveDelegateTarget,
+  resolveModelSchemaCard,
+  resolveSymbolAtPosition,
+} from "./navigation/resolver.js";
 import { isRailsRouteFile } from "./navigation/routesParser.js";
 import {
+  type ProjectSymbolIndex,
   type SymbolIndexSchedulerOptions,
   WorkspaceSymbolIndexManager,
 } from "./navigation/symbolIndex.js";
@@ -67,7 +78,9 @@ import {
   type ParsedRubyDocument,
   type SourceMapper,
 } from "./parser.js";
+import { getFlipIfUnlessAction } from "./refactor/flipIfUnless.js";
 import { getToggleBlockStyleAction } from "./refactor/toggleBlockStyle.js";
+import { getToggleGuardClauseAction } from "./refactor/toggleGuardClause.js";
 import {
   generateTodoBaseline,
   type GenerateTodoResult,
@@ -89,6 +102,30 @@ export interface PrismCopSettings {
   navigationHoverEnabled: boolean;
   navigationMaxFiles: number;
   navigationIndexTests: boolean;
+}
+
+export interface EffectiveConfigReport {
+  prismcopVersion: string;
+  workspaceRoot: string;
+  configFile: string | null;
+  loadedConfigFiles: string[];
+  targetRubyVersion: string;
+  targetRubyVersionSource: string;
+  targetRailsVersion: string;
+  targetRailsVersionSource: string;
+  railsContext: boolean;
+  activeCopCount: number;
+  totalCopCount: number;
+  lintMode: boolean;
+  indexStats: {
+    schemaVersion: number;
+    indexedFiles: number;
+    symbols: number;
+    schemaTables: number;
+    routes: number;
+    loaded: boolean;
+  };
+  formatted: string;
 }
 
 const MAX_FORMAT_PASSES = 10;
@@ -973,40 +1010,139 @@ export class WorkspaceManager {
     }
   }
 
+  private async tryResolveWarmDelegates(
+    matches: readonly IndexedSymbol[],
+    workspaceRoot: string,
+    projectIndex: ProjectSymbolIndex,
+    activeFilePath: string,
+    activeLiveText: string,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
+  ): Promise<IndexedSymbol[]> {
+    const out: IndexedSymbol[] = [];
+    for (const sym of matches) {
+      if (
+        !sym.delegateTo &&
+        !sym.delegateFrom &&
+        sym.signature.startsWith("delegate ")
+      ) {
+        const src = await this.readHoverTargetSource(
+          sym,
+          activeFilePath,
+          activeLiveText,
+          getOpenDocumentText
+        );
+        if (typeof src === "string") {
+          const parsedMeta = parseDelegateMetadataFromText(
+            src,
+            sym.range.start.line,
+            sym.name,
+            sym.signature
+          );
+          if (parsedMeta) {
+            const delegated = resolveDelegateTarget(
+              sym,
+              workspaceRoot,
+              projectIndex,
+              parsedMeta
+            );
+            if (delegated && delegated.length > 0) {
+              out.push(...delegated);
+              continue;
+            }
+          }
+        }
+      }
+      out.push(sym);
+    }
+    return out;
+  }
+
   private async loadHoverContext(
     target: IndexedSymbol,
     activeFilePath: string,
     activeLiveText: string,
-    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
-  ): Promise<{ doc?: string; snippet?: string }> {
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined,
+    extra?: {
+      workspaceRoot?: string;
+      projectIndex?: ProjectSymbolIndex;
+    }
+  ): Promise<{ doc?: string; snippet?: string; schemaCard?: HoverSchemaCard }> {
     const sourceText = await this.readHoverTargetSource(
       target,
       activeFilePath,
       activeLiveText,
       getOpenDocumentText
     );
-    if (typeof sourceText !== "string") {
-      return {};
-    }
-
-    const doc = extractLeadingDocComment(sourceText, target.range.start.line);
-    if (doc) {
-      return { doc };
-    }
-
-    if (
-      target.kind === "method" ||
-      target.kind === "singleton_method" ||
-      target.kind === "scope" ||
-      target.kind === "attr"
-    ) {
-      const snippet = extractSourcePreview(sourceText, target.range);
-      if (snippet) {
-        return { snippet };
+    let doc: string | undefined;
+    let snippet: string | undefined;
+    if (typeof sourceText === "string") {
+      doc = extractLeadingDocComment(sourceText, target.range.start.line);
+      if (
+        !doc &&
+        (target.kind === "method" ||
+          target.kind === "singleton_method" ||
+          target.kind === "scope" ||
+          target.kind === "attr")
+      ) {
+        snippet = extractSourcePreview(sourceText, target.range);
       }
     }
 
-    return {};
+    let schemaCard: HoverSchemaCard | undefined;
+    if (
+      target.kind === "class" &&
+      extra?.workspaceRoot &&
+      extra.projectIndex &&
+      extra.projectIndex.schemaTablesByName.size > 0
+    ) {
+      const metas =
+        extra.projectIndex.classesByQualifiedName.get(target.qualifiedName) ??
+        [];
+      const needsLazyAbstract = metas.some((m) => m.abstractClass === undefined);
+      const needsLazyTable = !metas.some((m) => Boolean(m.tableName));
+      let lazyFlags: { tableName?: string; abstractClass?: boolean } | undefined;
+      if (
+        typeof sourceText === "string" &&
+        (needsLazyAbstract || needsLazyTable)
+      ) {
+        lazyFlags = extractClassSchemaFlagsFromSource(
+          sourceText,
+          target.range.start.line,
+          target.range.end.line
+        );
+        // Memoize resolved abstractClass strictly in RAM (never marks disk dirty)
+        const targetFileKey = normalizePathKey(target.filePath);
+        for (const meta of metas) {
+          if (
+            meta.abstractClass === undefined &&
+            normalizePathKey(meta.filePath) === targetFileKey
+          ) {
+            meta.abstractClass = lazyFlags.abstractClass === true;
+          }
+        }
+      }
+      const resolvedCard = resolveModelSchemaCard(
+        target,
+        extra.workspaceRoot,
+        extra.projectIndex,
+        lazyFlags
+      );
+      if (resolvedCard) {
+        schemaCard = {
+          tableName: resolvedCard.table.tableName,
+          schemaUri: resolvedCard.schemaUri,
+          schemaRelativePath: resolvedCard.schemaRelativePath,
+          line: resolvedCard.table.line,
+          columns: resolvedCard.table.columns,
+        };
+      }
+    }
+
+    return {
+      ...(doc ? { doc } : {}),
+      ...(snippet ? { snippet } : {}),
+      ...(schemaCard ? { schemaCard } : {}),
+    };
   }
 
   /**
@@ -1016,7 +1152,8 @@ export class WorkspaceManager {
   async getDefinition(
     uri: string,
     position: Position,
-    liveDoc?: LiveDocumentSnapshot
+    liveDoc?: LiveDocumentSnapshot,
+    getOpenDocumentText?: (uri: string, filePath: string) => string | undefined
   ): Promise<LocationLink[] | null> {
     if (isVirtualUri(uri) || !liveDoc) return null;
     this.symbolIndex.notifyUserActivity();
@@ -1051,13 +1188,21 @@ export class WorkspaceManager {
       projectIndex
     );
     if (!resolved) return null;
-    return buildDefinitionLinks(resolved.originRange, resolved.matches);
+    const finalMatches = await this.tryResolveWarmDelegates(
+      resolved.matches,
+      workspaceRoot,
+      projectIndex,
+      filePath,
+      liveDoc.text,
+      getOpenDocumentText
+    );
+    return buildDefinitionLinks(resolved.originRange, finalMatches);
   }
 
   /**
    * Resolves LSP `textDocument/hover` Markdown popover with lazily loaded doc
-   * comments and clickable `file://` definition link(s), scoped strictly to
-   * the document's `projectRoot`.
+   * comments, model schema preview card, delegation breadcrumbs, and clickable
+   * `file://` definition link(s), scoped strictly to the document's `projectRoot`.
    */
   async getHover(
     uri: string,
@@ -1103,28 +1248,39 @@ export class WorkspaceManager {
     );
     if (!resolved || resolved.matches.length === 0) return null;
 
-    const top = resolved.matches[0]!;
-    if (top.schemaColumnMeta || top.isViewTarget || top.routeMeta) {
-      return buildHover(resolved.originRange, resolved.matches, undefined, {
-        currentFilePath: filePath,
-      });
-    }
-
-    if (resolved.matches.length > 1) {
-      return buildHover(resolved.originRange, resolved.matches, undefined, {
-        currentFilePath: filePath,
-      });
-    }
-
-    const { doc: topDoc, snippet } = await this.loadHoverContext(
-      top,
+    const finalMatches = await this.tryResolveWarmDelegates(
+      resolved.matches,
+      workspaceRoot,
+      projectIndex,
       filePath,
       liveDoc.text,
       getOpenDocumentText
     );
-    return buildHover(resolved.originRange, resolved.matches, topDoc, {
+
+    const top = finalMatches[0]!;
+    if (top.schemaColumnMeta || top.isViewTarget || top.routeMeta) {
+      return buildHover(resolved.originRange, finalMatches, undefined, {
+        currentFilePath: filePath,
+      });
+    }
+
+    if (finalMatches.length > 1) {
+      return buildHover(resolved.originRange, finalMatches, undefined, {
+        currentFilePath: filePath,
+      });
+    }
+
+    const { doc: topDoc, snippet, schemaCard } = await this.loadHoverContext(
+      top,
+      filePath,
+      liveDoc.text,
+      getOpenDocumentText,
+      { workspaceRoot, projectIndex }
+    );
+    return buildHover(resolved.originRange, finalMatches, topDoc, {
       snippet,
       currentFilePath: filePath,
+      schemaCard,
     });
   }
 
@@ -1524,6 +1680,23 @@ export class WorkspaceManager {
         if (refactorAction) {
           actions.push(refactorAction);
         }
+        const guardAction = getToggleGuardClauseAction(
+          cachedParsed.parsed,
+          sourceText,
+          range,
+          uri
+        );
+        if (guardAction) {
+          actions.push(guardAction);
+        }
+        const flipAction = getFlipIfUnlessAction(
+          cachedParsed.parsed,
+          range,
+          uri
+        );
+        if (flipAction) {
+          actions.push(flipAction);
+        }
       }
     }
 
@@ -1595,6 +1768,115 @@ export class WorkspaceManager {
       initialMapper.buffer.length
     );
     return [TextEdit.replace(fullRange, current)];
+  }
+
+  /**
+   * Computes a human-readable effective configuration report for the target
+   * workspace folder (or active document's project root).
+   */
+  getEffectiveConfigReport(activeUri?: string): EffectiveConfigReport {
+    let projectRoot: string | undefined;
+    let fallbackRoot: string | undefined;
+
+    if (activeUri && !isVirtualUri(activeUri)) {
+      const filePath = uriToFilePath(activeUri);
+      fallbackRoot = this.resolveEnclosingWorkspaceRoot(filePath);
+      projectRoot = findProjectRoot(filePath, fallbackRoot);
+    } else if (this.workspaceRoots.length > 0) {
+      projectRoot = this.workspaceRoots[0]!;
+      fallbackRoot = projectRoot;
+    }
+
+    if (!projectRoot) {
+      throw new Error(
+        "No active workspace folder or Ruby file found to inspect effective config."
+      );
+    }
+
+    const effectiveSettings = this.getSettings(activeUri ?? projectRoot);
+    const config = this.getConfig(
+      projectRoot,
+      fallbackRoot,
+      effectiveSettings.targetRubyVersion,
+      effectiveSettings.configPath,
+      effectiveSettings.lintMode,
+      effectiveSettings.targetRailsVersion
+    );
+
+    const rubyParts = config.targetRubyVersionParts ?? null;
+    const targetRubyVersion = rubyParts
+      ? `${rubyParts.major}.${rubyParts.minor}`
+      : "3.3";
+    const targetRubyVersionSource =
+      config.targetRubyVersionSource ?? "unknown (default)";
+
+    const railsParts = config.targetRailsVersionParts ?? null;
+    const targetRailsVersion = railsParts
+      ? `${railsParts.major}.${railsParts.minor}`
+      : "none";
+    const targetRailsVersionSource =
+      config.targetRailsVersionSource ?? "unknown (default)";
+
+    const relForRails =
+      activeUri && !isVirtualUri(activeUri)
+        ? computeRelativePath(projectRoot, uriToFilePath(activeUri))
+        : "";
+    const railsContext = isRailsContext({
+      relativePath: relForRails,
+      targetRailsVersion: config.targetRailsVersion,
+      targetRailsVersionParts: config.targetRailsVersionParts,
+    });
+
+    const lintMode = Boolean(config.lintMode);
+    const activeRuleCount = ALL_RULES.filter((r) => isRuleActive(r, config)).length;
+    const totalCopCount = ALL_RULES.length + 1;
+    const activeCopCount = activeRuleCount + 1;
+
+    const rawStats = this.symbolIndex.getProjectStats(projectRoot);
+    const indexStats = {
+      ...rawStats,
+      schemaVersion: INDEX_CACHE_SCHEMA_VERSION,
+    };
+
+    const configFileDisplay = config.configFile
+      ? computeRelativePath(projectRoot, config.configFile) ||
+        path.basename(config.configFile)
+      : effectiveSettings.configPath
+        ? `${effectiveSettings.configPath} (not found)`
+        : "none";
+
+    const loadedFiles = config.loadedConfigFiles ?? [];
+    const chainDisplay =
+      loadedFiles.length > 0 ? loadedFiles.join(" -> ") : "none";
+
+    const lines = [
+      `=== PrismCop Effective Config (v${pkg.version}) ===`,
+      `Workspace Root:     ${projectRoot}`,
+      `Active Config:      ${configFileDisplay}`,
+      `Config Chain:       ${chainDisplay}`,
+      `TargetRubyVersion:  ${targetRubyVersion} (${targetRubyVersionSource})`,
+      `TargetRailsVersion: ${targetRailsVersion} (${targetRailsVersionSource})`,
+      `Rails Context:      ${railsContext ? "true" : "false"}`,
+      `Active Cops:        ${activeCopCount}/${totalCopCount} (Lint Mode: ${lintMode ? "ON" : "OFF"})`,
+      `Symbol Index:       schemaVersion=${indexStats.schemaVersion}, loaded=${indexStats.loaded}, files=${indexStats.indexedFiles}, symbols=${indexStats.symbols}, schemaTables=${indexStats.schemaTables}, routes=${indexStats.routes}`,
+    ];
+
+    return {
+      prismcopVersion: pkg.version,
+      workspaceRoot: projectRoot,
+      configFile: config.configFile ?? null,
+      loadedConfigFiles: loadedFiles,
+      targetRubyVersion,
+      targetRubyVersionSource,
+      targetRailsVersion,
+      targetRailsVersionSource,
+      railsContext,
+      activeCopCount,
+      totalCopCount,
+      lintMode,
+      indexStats,
+      formatted: lines.join("\n"),
+    };
   }
 
   /**

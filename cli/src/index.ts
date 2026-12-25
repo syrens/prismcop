@@ -39,8 +39,10 @@ import {
   PrismCopCache,
   serializeEffectiveConfig,
 } from "./cache.js";
+import { formatCompact } from "./formatters/compact.js";
 import { formatGitHub } from "./formatters/github.js";
 import { formatJson } from "./formatters/json.js";
+import { formatSarif } from "./formatters/sarif.js";
 import { formatText } from "./formatters/text.js";
 import {
   type CliFileReport,
@@ -109,7 +111,7 @@ const HELP_TEXT = `Usage: prismcop [options] [paths...]
 Zero-dependency Ruby & Ruby on Rails linter powered by @ruby/prism WASM.
 
 Options:
-  -f, --format <fmt>              Output format: text | json | github (default: text; github in GitHub Actions)
+  -f, --format <fmt>              Output format: text | json | github | sarif | compact (default: text; github in GitHub Actions)
   -a, --auto-correct              Apply safe auto-fixes in-place
       --auto-gen-config           Generate .prismcop_todo.yml baselining existing offenses and wire .prismcop.yml
       --only <cop1,cop2>          Run only specified cops or departments
@@ -220,10 +222,16 @@ export function parseCliArgs(
       case "-f":
       case "--format": {
         const val = readValue();
-        if (val !== "text" && val !== "json" && val !== "github") {
+        if (
+          val !== "text" &&
+          val !== "json" &&
+          val !== "github" &&
+          val !== "sarif" &&
+          val !== "compact"
+        ) {
           return {
             ok: false,
-            error: `Invalid --format value '${val ?? ""}'. Expected text, json, or github.`,
+            error: `Invalid --format value '${val ?? ""}'. Expected text, json, github, sarif, or compact.`,
           };
         }
         args.format = val;
@@ -896,6 +904,10 @@ export async function runCli(
     stdout(formatJson(report));
   } else if (format === "github") {
     stdout(formatGitHub(report));
+  } else if (format === "sarif") {
+    stdout(formatSarif(report));
+  } else if (format === "compact") {
+    stdout(formatCompact(report));
   } else {
     stdout(formatText(report, useColor));
   }

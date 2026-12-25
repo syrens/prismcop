@@ -669,7 +669,7 @@ describe("v0.3.3 Section 5: Rails Controller -> View & Partial Navigation", () =
 
 describe("v0.3.3 Section 6: Three New Mentorship Cops (62 Total Cops)", () => {
   it("registers 64 AST/layout rules (+ Lint/Syntax = 65 total cops)", () => {
-    expect(ALL_RULES).toHaveLength(68);
+    expect(ALL_RULES).toHaveLength(72);
   });
 
   it("Rails/FindBy flags .where(...).first/.take with safe auto-fix and skips .order(...) chains", async () => {
