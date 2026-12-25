@@ -2,7 +2,7 @@
   "name": "prismcop",
   "displayName": "PrismCop",
   "description": "Zero-dependency, sub-50ms Ruby and Ruby on Rails static analysis powered by @ruby/prism WASM.",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "icon": "assets/icon.png",
   "publisher": "syrens",
   "license": "MIT",
@@ -36,6 +36,7 @@
     "onCommand:prismcop.restartServer",
     "onCommand:prismcop.rebuildIndex",
     "onCommand:prismcop.generateTodo",
+    "onCommand:prismcop.showEffectiveConfig",
     "onCommand:prismcop.showMenu"
   ],
   "main": "./dist/client/extension.js",
@@ -57,6 +58,11 @@
       {
         "command": "prismcop.generateTodo",
         "title": "Generate .prismcop_todo.yml Baseline",
+        "category": "PrismCop"
+      },
+      {
+        "command": "prismcop.showEffectiveConfig",
+        "title": "Show Effective Config",
         "category": "PrismCop"
       },
       {

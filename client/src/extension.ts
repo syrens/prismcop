@@ -350,6 +350,85 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push(generateTodoCommand);
 
+  const showEffectiveConfigCommand = vscode.commands.registerCommand(
+    "prismcop.showEffectiveConfig",
+    async () => {
+      if (restarting) {
+        void vscode.window.showWarningMessage(
+          "PrismCop language server is currently restarting."
+        );
+        return;
+      }
+      try {
+        const pendingStart = startPromise;
+        if (pendingStart) {
+          await pendingStart.catch(() => {});
+          if (startPromise === pendingStart) {
+            startPromise = undefined;
+          }
+        }
+        if (restarting) {
+          void vscode.window.showWarningMessage(
+            "PrismCop language server is currently restarting."
+          );
+          return;
+        }
+        if (!client) {
+          void vscode.window.showWarningMessage(
+            "PrismCop language server is not running. Try PrismCop: Restart Server."
+          );
+          return;
+        }
+        let targetUri: string | undefined;
+        const activeUri = vscode.window.activeTextEditor?.document.uri;
+        const activeFolder =
+          activeUri && activeUri.scheme === "file"
+            ? vscode.workspace.getWorkspaceFolder(activeUri)
+            : undefined;
+        const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+
+        if (activeFolder && activeUri) {
+          targetUri = activeUri.toString();
+        } else if (workspaceFolders.length > 1) {
+          const pickedFolder = await vscode.window.showWorkspaceFolderPick({
+            placeHolder:
+              "Select a workspace folder to inspect effective PrismCop config",
+          });
+          if (!pickedFolder) {
+            return;
+          }
+          targetUri = pickedFolder.uri.toString();
+        } else if (activeUri && activeUri.scheme === "file") {
+          targetUri = activeUri.toString();
+        } else if (workspaceFolders.length === 1) {
+          targetUri = workspaceFolders[0]!.uri.toString();
+        }
+
+        const params = targetUri ? { uri: targetUri } : {};
+        const report = await client.sendRequest<{
+          formatted?: string;
+        }>("prismcop/effectiveConfig", params);
+        if (report?.formatted) {
+          outputChannel.appendLine(report.formatted);
+          outputChannel.show(true);
+        } else {
+          void vscode.window.showWarningMessage(
+            "PrismCop: No effective configuration report was returned."
+          );
+        }
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : String(err);
+        outputChannel.appendLine(
+          `Failed to inspect effective PrismCop config: ${detail}`
+        );
+        void vscode.window.showErrorMessage(
+          `Failed to inspect effective PrismCop config: ${detail}`
+        );
+      }
+    }
+  );
+  context.subscriptions.push(showEffectiveConfigCommand);
+
   const showMenuCommand = vscode.commands.registerCommand(
     "prismcop.showMenu",
     async () => {
@@ -362,6 +441,7 @@ export function activate(context: vscode.ExtensionContext): void {
         actionId:
           | "fixAll"
           | "generateTodo"
+          | "showEffectiveConfig"
           | "toggleLintMode"
           | "toggleNavigation"
           | "rebuildIndex"
@@ -382,10 +462,15 @@ export function activate(context: vscode.ExtensionContext): void {
           actionId: "generateTodo",
         },
         {
+          label: "$(info) Show Effective Config",
+          description: "Inspect detected versions, config chain, and index stats",
+          actionId: "showEffectiveConfig",
+        },
+        {
           label: `$(filter) Toggle Lint Mode (Currently: ${lintMode ? "ON" : "OFF"})`,
           description: lintMode
             ? "Lint/* + Security/* only"
-            : "Full 69-cop suite",
+            : "Full 73-cop suite",
           actionId: "toggleLintMode",
         },
         {
@@ -461,6 +546,9 @@ export function activate(context: vscode.ExtensionContext): void {
         case "generateTodo":
           await vscode.commands.executeCommand("prismcop.generateTodo");
           break;
+        case "showEffectiveConfig":
+          await vscode.commands.executeCommand("prismcop.showEffectiveConfig");
+          break;
         case "toggleLintMode":
           try {
             await cfg.update(
@@ -469,7 +557,7 @@ export function activate(context: vscode.ExtensionContext): void {
               resolveConfigTarget("lintMode")
             );
             void vscode.window.showInformationMessage(
-              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 69-cop suite)"}.`
+              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 73-cop suite)"}.`
             );
           } catch (err: unknown) {
             const detail = err instanceof Error ? err.message : String(err);

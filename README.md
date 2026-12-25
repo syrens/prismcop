@@ -7,8 +7,8 @@
 ## Why PrismCop?
 
 - **Zero Host Dependencies:** Runs 100% in Node.js via `@ruby/prism` WASM—ideal for Docker-only workflows, Windows, and low-spec machines.
-- **RuboCop-Compatible Linting & Auto-Fix:** 69 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + safe `inherit_from`, `.prismcop_todo.yml` baseline generator, safe/unsafe quick-fixes, `Format Document`, and an interactive Status Bar Quick-Pick menu.
-- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `config/routes.rb` helpers, `ActiveSupport::Concern` MRO, `db/schema.rb` columns, and Rails views/partials), rich Hover popovers (YARD tags, lazy source body previews, visibility badges, and clickable links), Find All References (`Shift + F12`), Safe Rename (`F2`), AST Block Toggle (`{ ... } ↔ do ... end`), Workspace Symbols (`Cmd + T`), and Outline.
+- **RuboCop-Compatible Linting & Auto-Fix:** 73 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + safe `inherit_from`, `.prismcop_todo.yml` baseline generator, safe/unsafe quick-fixes, `Format Document`, and an interactive Status Bar Quick-Pick menu with **Show Effective Config**.
+- **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `delegate` jump-through, `config/routes.rb` helpers, `ActiveSupport::Concern` MRO, `db/schema.rb` columns, and Rails views/partials), rich Hover popovers (ActiveRecord model schema cards, delegation breadcrumbs, YARD tags, lazy source body previews, visibility badges, and clickable links), Find All References (`Shift + F12`), Safe Rename (`F2`), AST Block Toggle (`{ ... } ↔ do ... end`), Guard Clause Toggle, Flip `if` ↔ `unless`, Workspace Symbols (`Cmd + T`), and Outline.
 - **Featherweight & Fast:** Persistent disk cache (`<150ms` warm boot), `stat`-only incremental reconciliation, time-sliced CPU scheduling, and `*_spec.rb` skipped in background scans by default.
 - **Multi-Ruby (`2.1.5`–`4.0+`) & Multi-Rails (`3.2`–`8.x`):** Automatic per-project version and root discovery—even across multiple apps open in a single window.
 - **Built-In Mentorship:** Clickable cop codes open concise Bad-vs-Good guides under [`docs/cops/`](docs/cops/).
@@ -27,24 +27,24 @@
 }
 ```
 
-> **Tip:** Click `PrismCop: ✓` in the Status Bar for one-click actions (Safe Auto-Fix, Generate `.prismcop_todo.yml` Baseline, Toggle Lint Mode, Toggle Code Navigation for Ruby LSP/Solargraph users, Rebuild Symbol Index, or Restart Server), or place your cursor on `{`/`do` and press `Cmd + .` to toggle `{ ... } ↔ do ... end`.
+> **Tip:** Click `PrismCop: ✓` in the Status Bar for one-click actions (Safe Auto-Fix, Generate `.prismcop_todo.yml` Baseline, Show Effective Config, Toggle Lint Mode, Toggle Code Navigation for Ruby LSP/Solargraph users, Rebuild Symbol Index, or Restart Server), or press `Cmd + .` on `{`/`do`/`if`/`unless` for AST refactors.
 
-## Included Rules (69 Cops / 11 Departments)
+## Included Rules (73 Cops / 11 Departments)
 
 | Department               | Count | What It Catches                                                                        |
 | :----------------------- | :---: | :------------------------------------------------------------------------------------- |
-| `Rails/*`                |  23   | ActiveRecord traps (`FindEach`, `FindBy`, `FindByOrAssignmentMemoization`, `Pluck`, `WhereExists`, `WhereNot`, `DuplicateAssociation`), `RedirectBackOrTo`, `MultipleRoutePaths`, `NegateInclude`, XSS, timezones |
+| `Rails/*`                |  26   | ActiveRecord traps (`PluckInWhere`, `ReversibleMigration`, `StrongParametersExpect`, `FindEach`, `FindBy`, `FindByOrAssignmentMemoization`, `Pluck`, `WhereExists`, `WhereNot`, `DuplicateAssociation`), `RedirectBackOrTo`, `MultipleRoutePaths`, `NegateInclude`, XSS, timezones |
 | `Lint/*`                 |  18   | Real-time `Lint/Syntax`, debuggers, bare disable comments, duplicate branches/methods, shadowing, unused args/vars, `rescue Exception` |
 | `SyntaxCompat/*`         |   6   | Ruby `2.1`–`3.0` syntax incompatibilities (`&.`, `<<~`, `_1`, pattern matching, `def f = x`) |
 | `Style/*`                |   6   | `frozen_string_literal`, hash rockets, guard clauses, redundant `return`, docs         |
 | `Security/*`             |   4   | Dynamic `eval`, unsafe `open`/`URI.open`, `YAML.load` (`<= 3.0`), `Marshal.load`       |
 | `Naming/*`               |   4   | `snake_case` methods, `CamelCase` classes, `SCREAMING_SNAKE` constants, `is_`/`has_`?  |
-| `Performance/*`          |   3   | `select.first` → `detect`, `select.count` → `count`, `map.flatten(1)` → `flat_map`     |
+| `Performance/*`          |   4   | `select.first` → `detect`, `select.count` → `count`, `map.flatten(1)` → `flat_map`, `map.compact` → `filter_map` |
 | `Layout/*`               |   2   | Trailing whitespace (heredoc-aware) and final newline hygiene                          |
 | `Bundler/*`, `Gemspec/*` |   2   | Duplicate `gem` declarations and missing `required_ruby_version`                       |
 | `Metrics/*`              |   1   | Method cyclomatic complexity (`Max: 10`)                                               |
 
-See [docs/RULES.md](docs/RULES.md) for the full 69-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
+See [docs/RULES.md](docs/RULES.md) for the full 73-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
 
 ## Zero-Ruby CLI
 
@@ -57,7 +57,9 @@ node /path/to/prismcop/dist/cli.js .   # or run `npm link` once to use `prismcop
 prismcop .                             # Scan workspace (SHA-256 cached + auto-parallel)
 prismcop --auto-gen-config             # Baseline legacy repo into .prismcop_todo.yml
 prismcop --auto-correct app/           # Apply safe auto-fixes in-place
-prismcop --format github .             # GitHub Actions annotations
+prismcop --format sarif . > prismcop.sarif # SARIF 2.1.0 for GitHub Code Scanning
+prismcop --format compact .                # Single-line output for agents & problem matchers
+prismcop --format github .                 # GitHub Actions annotations
 ```
 
 See [docs/CLI.md](docs/CLI.md) for all flags, `--stdin`/`--format json`/`--parallel` examples, and exit codes.

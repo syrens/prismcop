@@ -26,7 +26,7 @@ import {
 
 export const INDEX_CACHE_SCHEMA_VERSION = 3;
 export const SNAPSHOT_SCHEMA_VERSION = INDEX_CACHE_SCHEMA_VERSION;
-export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.6";
+export const INDEX_CACHE_PRISMCOP_VERSION = "0.3.7";
 
 export interface CompactDiskSymbol {
   name: string;
@@ -40,6 +40,10 @@ export interface CompactDiskSymbol {
   superclass?: string;
   mixins?: string[];
   targetClassName?: string;
+  delegateTo?: {
+    receiver: string;
+    targetMethod: string;
+  };
 }
 
 export interface CompactDiskClassMeta {
@@ -48,6 +52,7 @@ export interface CompactDiskClassMeta {
   kind: "class" | "module";
   superclass?: string;
   tableName?: string;
+  abstractClass?: boolean;
   isConcern?: boolean;
   includes: string[];
   extends: string[];
@@ -217,6 +222,12 @@ export function compactSymbolsForDisk(
     if (sym.targetClassName !== undefined) {
       out.targetClassName = sym.targetClassName;
     }
+    if (sym.delegateTo !== undefined) {
+      out.delegateTo = {
+        receiver: sym.delegateTo.receiver,
+        targetMethod: sym.delegateTo.targetMethod,
+      };
+    }
     return out;
   });
 }
@@ -235,6 +246,7 @@ export function compactClassMetasForDisk(
     };
     if (meta.superclass !== undefined) out.superclass = meta.superclass;
     if (meta.tableName !== undefined) out.tableName = meta.tableName;
+    if (meta.abstractClass === true) out.abstractClass = true;
     if (meta.isConcern === true) out.isConcern = true;
     return out;
   });
@@ -531,6 +543,19 @@ export async function loadProjectSnapshot(
       ) {
         return discardCorrupt();
       }
+      if (s.delegateTo !== undefined) {
+        const dt = s.delegateTo as Record<string, unknown>;
+        if (
+          !dt ||
+          typeof dt !== "object" ||
+          typeof dt["receiver"] !== "string" ||
+          dt["receiver"].length === 0 ||
+          typeof dt["targetMethod"] !== "string" ||
+          dt["targetMethod"].length === 0
+        ) {
+          return discardCorrupt();
+        }
+      }
 
       const fullSym: IndexedSymbol = {
         name: s.name,
@@ -549,6 +574,12 @@ export async function loadProjectSnapshot(
       if (s.mixins !== undefined) fullSym.mixins = s.mixins;
       if (s.targetClassName !== undefined) {
         fullSym.targetClassName = s.targetClassName;
+      }
+      if (s.delegateTo !== undefined) {
+        fullSym.delegateTo = {
+          receiver: s.delegateTo.receiver,
+          targetMethod: s.delegateTo.targetMethod,
+        };
       }
       symbols.push(fullSym);
     }
@@ -573,6 +604,12 @@ export async function loadProjectSnapshot(
       if (m.tableName !== undefined && typeof m.tableName !== "string") {
         return discardCorrupt();
       }
+      if (
+        m.abstractClass !== undefined &&
+        typeof m.abstractClass !== "boolean"
+      ) {
+        return discardCorrupt();
+      }
       if (m.isConcern !== undefined && typeof m.isConcern !== "boolean") {
         return discardCorrupt();
       }
@@ -587,6 +624,7 @@ export async function loadProjectSnapshot(
       };
       if (m.superclass !== undefined) fullMeta.superclass = m.superclass;
       if (m.tableName !== undefined) fullMeta.tableName = m.tableName;
+      if (m.abstractClass === true) fullMeta.abstractClass = true;
       if (m.isConcern === true) fullMeta.isConcern = true;
       classMetas.push(fullMeta);
     }

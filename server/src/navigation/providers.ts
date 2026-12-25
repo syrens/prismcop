@@ -8,19 +8,34 @@ import {
 } from "vscode-languageserver/node";
 import { normalizePathKey, normalizePosixPath } from "../config.js";
 import type { ProjectSymbolIndex } from "./symbolIndex.js";
-import type { IndexedSymbol, IndexedSymbolKind } from "./types.js";
+import type {
+  IndexedSchemaColumn,
+  IndexedSymbol,
+  IndexedSymbolKind,
+} from "./types.js";
 
 const MAX_HOVER_DEFINITIONS = 5;
+const MAX_SCHEMA_HOVER_COLUMNS = 10;
 const MAX_WORKSPACE_SYMBOLS = 100;
 
 const YARD_BLOCK_TAG_RE =
   /^@(param|option|return|raise|author|example|note|deprecated|see)\b(.*)$/;
+
+export interface HoverSchemaCard {
+  tableName: string;
+  schemaUri: string;
+  schemaRelativePath: string;
+  line: number; // 0-based line in db/schema.rb
+  columns: readonly IndexedSchemaColumn[];
+}
 
 export interface BuildHoverOptions {
   /** Lazily extracted dedented source preview for undocumented single targets. */
   snippet?: string;
   /** Canonical path of the currently hovered file (used to rank multi-definition matches). */
   currentFilePath?: string;
+  /** Optional `db/schema.rb` preview card for single concrete ActiveRecord model classes. */
+  schemaCard?: HoverSchemaCard;
 }
 
 function kindDisplayLabel(kind: IndexedSymbolKind): string {
@@ -299,6 +314,47 @@ export function formatDefinitionLink(sym: IndexedSymbol): string {
   return `[${escapedLabel}](${safeUri}#L${line})`;
 }
 
+function formatDelegatedFromLine(sym: IndexedSymbol): string | null {
+  const df = sym.delegateFrom;
+  if (!df) return null;
+  const line = df.line + 1;
+  const escapedLabel = escapeMarkdownLinkLabel(`${df.relativePath}:${line}`);
+  const safeUri = encodeMarkdownLinkUri(df.uri);
+  return `*Delegated from* ${formatCodeSpan(df.qualifiedName)} ([${escapedLabel}](${safeUri}#L${line}))`;
+}
+
+function formatSchemaCardMarkdown(card: HoverSchemaCard): string {
+  const line = card.line + 1;
+  const escapedSchemaLabel = escapeMarkdownLinkLabel(
+    `${card.schemaRelativePath}:${line}`
+  );
+  const safeSchemaUri = encodeMarkdownLinkUri(card.schemaUri);
+  const lines: string[] = [
+    `**Schema** (${formatCodeSpan(card.tableName)}) — [${escapedSchemaLabel}](${safeSchemaUri}#L${line})`,
+  ];
+
+  const shown = card.columns.slice(0, MAX_SCHEMA_HOVER_COLUMNS);
+  for (const col of shown) {
+    const parts: string[] = [
+      `${formatCodeSpan(col.name)}: ${formatCodeSpan(col.columnType)}`,
+    ];
+    if (col.nullable === false) {
+      parts.push("*(not null)*");
+    }
+    if (col.defaultValue !== undefined) {
+      parts.push(formatCodeSpan(`default: ${col.defaultValue}`));
+    }
+    lines.push(`- ${parts.join(" ")}`);
+  }
+
+  if (card.columns.length > MAX_SCHEMA_HOVER_COLUMNS) {
+    const remaining = card.columns.length - MAX_SCHEMA_HOVER_COLUMNS;
+    lines.push(`*+${remaining} more columns — open db/schema.rb*`);
+  }
+
+  return lines.join("\n");
+}
+
 const SINGLE_HOVER_ACTIONS =
   "`F12` Definition · `Shift+F12` References · *PrismCop*";
 
@@ -336,7 +392,13 @@ export function buildHover(
 
   if (top.schemaColumnMeta) {
     sections.push(formatRubyCodeFence(top.signature));
-    sections.push(`_Database Column_ on \`${top.schemaColumnMeta.tableName}\``);
+    sections.push(
+      `_Database Column_ on ${formatCodeSpan(top.schemaColumnMeta.tableName)}`
+    );
+    const delegatedLine = formatDelegatedFromLine(top);
+    if (delegatedLine) {
+      sections.push(delegatedLine);
+    }
     sections.push("---");
     sections.push(
       `Defined in ${formatDefinitionLink(top)} · ${SINGLE_HOVER_ACTIONS}`
@@ -418,6 +480,14 @@ export function buildHover(
     const primary = ranked[0]!;
     sections.push(formatMultiMatchHeader(primary, ranked.length));
 
+    const delegatedSym = ranked.find((sym) => sym.delegateFrom !== undefined);
+    const delegatedLine = delegatedSym
+      ? formatDelegatedFromLine(delegatedSym)
+      : null;
+    if (delegatedLine) {
+      sections.push(delegatedLine);
+    }
+
     const shown = ranked.slice(0, MAX_HOVER_DEFINITIONS);
     const bulletLines = shown.map((sym) => formatMultiMatchBullet(sym));
     sections.push(bulletLines.join("\n"));
@@ -455,6 +525,11 @@ export function buildHover(
     sections.push(`_${label}_${visibilityBadge}`);
   }
 
+  const delegatedLine = formatDelegatedFromLine(top);
+  if (delegatedLine) {
+    sections.push(delegatedLine);
+  }
+
   if (doc && doc.trim().length > 0) {
     sections.push("---");
     sections.push(sanitizeDocMarkdown(formatDocMarkdown(doc)));
@@ -465,6 +540,11 @@ export function buildHover(
   ) {
     sections.push("---");
     sections.push(formatRubyCodeFence(options.snippet));
+  }
+
+  if (options.schemaCard) {
+    sections.push("---");
+    sections.push(formatSchemaCardMarkdown(options.schemaCard));
   }
 
   sections.push("---");

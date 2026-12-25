@@ -205,6 +205,22 @@ export class ProjectSymbolIndex {
     return this.byFile.size;
   }
 
+  get symbolCount(): number {
+    let total = 0;
+    for (const list of this.byFile.values()) {
+      total += list.length;
+    }
+    return total;
+  }
+
+  get schemaTableCount(): number {
+    return this.schemaTablesByName.size;
+  }
+
+  get routeCount(): number {
+    return this.allRoutesList.length;
+  }
+
   get isDiskDirty(): boolean {
     return this.diskDirty;
   }
@@ -739,6 +755,35 @@ export class WorkspaceSymbolIndexManager {
 
   hasProjectInMemory(projectRoot: string): boolean {
     return this.projects.has(normalizePathKey(projectRoot));
+  }
+
+  getProjectStats(projectRoot: string): {
+    schemaVersion: number;
+    indexedFiles: number;
+    symbols: number;
+    schemaTables: number;
+    routes: number;
+    loaded: boolean;
+  } {
+    const idx = this.projects.get(normalizePathKey(projectRoot));
+    if (!idx) {
+      return {
+        schemaVersion: 3,
+        indexedFiles: 0,
+        symbols: 0,
+        schemaTables: 0,
+        routes: 0,
+        loaded: false,
+      };
+    }
+    return {
+      schemaVersion: 3,
+      indexedFiles: idx.fileCount,
+      symbols: idx.symbolCount,
+      schemaTables: idx.schemaTableCount,
+      routes: idx.routeCount,
+      loaded: true,
+    };
   }
 
   getKnownProjectRoots(): string[] {

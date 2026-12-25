@@ -2,7 +2,7 @@ import { DiagnosticSeverity } from "vscode-languageserver/node";
 
 export type CliSeverity = "error" | "warning" | "convention";
 
-export type CliFormat = "text" | "json" | "github";
+export type CliFormat = "text" | "json" | "github" | "sarif" | "compact";
 
 export interface CliOffenseLocation {
   start_line: number; // 1-based

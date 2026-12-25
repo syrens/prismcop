@@ -30,6 +30,18 @@ export interface IndexedSymbol {
   superclass?: string;
   mixins?: string[];
   targetClassName?: string;
+  /** Optional target metadata for `delegate :foo, to: :bar` declarations. */
+  delegateTo?: {
+    receiver: string;
+    targetMethod: string;
+  };
+  /** Transient metadata set only when a `delegate` symbol jumps through to its target. */
+  delegateFrom?: {
+    qualifiedName: string;
+    relativePath: string;
+    uri: string;
+    line: number;
+  };
   /** Transient metadata set only when resolved to a `db/schema.rb` column. */
   schemaColumnMeta?: {
     tableName: string;
@@ -128,6 +140,7 @@ export interface IndexedClassMeta {
   kind: "class" | "module";
   superclass?: string;
   tableName?: string;
+  abstractClass?: boolean;
   isConcern?: boolean;
   includes: string[];
   extends: string[];

@@ -5,7 +5,11 @@ import {
   computeRelativePath,
   normalizePosixPath,
 } from "../config.js";
-import type { ParsedRubyDocument, SourceMapper } from "../parser.js";
+import {
+  parseRubySync,
+  type ParsedRubyDocument,
+  type SourceMapper,
+} from "../parser.js";
 import {
   filePathToUri,
   type IndexedClassMeta,
@@ -764,16 +768,24 @@ export function extractFileSymbols(
         ? call.arguments_.arguments_
         : [];
 
-      // Record explicit `self.table_name = "legacy_users"` on enclosing class metadata
+      // Record explicit `self.table_name = "legacy_users"` and `self.abstract_class = true`
+      // on enclosing class metadata (ActiveRecord requires explicit `self.`).
       if (
-        call.name === "table_name=" &&
+        (call.name === "table_name=" || call.name === "abstract_class=") &&
         call.receiver?.constructor?.name === "SelfNode" &&
         scope.classMeta &&
         args.length > 0
       ) {
-        const explicitTable = readSymbolOrStringValue(args[0]);
-        if (explicitTable) {
-          scope.classMeta.tableName = explicitTable;
+        if (call.name === "table_name=") {
+          const explicitTable = readSymbolOrStringValue(args[0]);
+          if (explicitTable) {
+            scope.classMeta.tableName = explicitTable;
+          }
+        } else if (
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (args[0] as any)?.constructor?.name === "TrueNode"
+        ) {
+          scope.classMeta.abstractClass = true;
         }
         return;
       }
@@ -1006,19 +1018,19 @@ export function extractFileSymbols(
         return;
       }
 
-      // 6. `delegate :foo, :bar, to: :user, prefix: ...`
+      // 6. `delegate :foo, :bar, to: :user, prefix: ..., allow_nil: ..., private: ...`
       if (callName === "delegate" && args.length >= 2) {
         const toNode = extractKeywordOptionNode(args, "to");
         const toName = readSymbolOrStringValue(toNode);
+        const cleanReceiver = toName ? toName.replace(/^@+/, "") : "";
         const prefixNode = extractKeywordOptionNode(args, "prefix");
         let prefixStr = "";
         let prefixSig = "";
         if (prefixNode) {
           const prefixType = prefixNode.constructor?.name;
           if (prefixType === "TrueNode") {
-            if (toName) {
-              const cleanTo = toName.replace(/^@+/, "");
-              prefixStr = `${cleanTo}_`;
+            if (cleanReceiver) {
+              prefixStr = `${cleanReceiver}_`;
               prefixSig = ", prefix: true";
             }
           } else {
@@ -1029,6 +1041,12 @@ export function extractFileSymbols(
             }
           }
         }
+        const privateOptNode = extractKeywordOptionNode(args, "private");
+        const isPrivateDelegate =
+          privateOptNode?.constructor?.name === "TrueNode";
+        const delegateVis: SymbolVisibility = isPrivateDelegate
+          ? "private"
+          : scope.visibility;
 
         const range = locationToRange(mapper, call.location);
 
@@ -1038,14 +1056,14 @@ export function extractFileSymbols(
           const fullMethodName = `${prefixStr}${methodName}`;
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const selectionRange = safeSelectionRange(mapper, range, (arg as any)?.location);
-          pushSymbol({
+          const sym: IndexedSymbol = {
             name: fullMethodName,
             qualifiedName: containerName
               ? `${containerName}#${fullMethodName}`
               : fullMethodName,
             containerName,
             kind: "method",
-            visibility: scope.visibility,
+            visibility: delegateVis,
             signature: toName
               ? `delegate :${methodName}, to: :${toName}${prefixSig}`
               : `delegate :${methodName}${prefixSig}`,
@@ -1054,7 +1072,14 @@ export function extractFileSymbols(
             uri,
             range,
             selectionRange,
-          });
+          };
+          if (cleanReceiver) {
+            sym.delegateTo = {
+              receiver: cleanReceiver,
+              targetMethod: methodName,
+            };
+          }
+          pushSymbol(sym);
         }
         return;
       }
@@ -1486,4 +1511,224 @@ function collectFileReferences(
   });
 
   return refs;
+}
+
+function stripTrailingCommentAndMeasureDelims(
+  line: string,
+  state: { parens: number; brackets: number; braces: number }
+): string {
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let endIdx = line.length;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\" && quote === '"') {
+        escaped = true;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#") {
+      endIdx = i;
+      break;
+    }
+    if (ch === "(") state.parens++;
+    else if (ch === ")" && state.parens > 0) state.parens--;
+    else if (ch === "[") state.brackets++;
+    else if (ch === "]" && state.brackets > 0) state.brackets--;
+    else if (ch === "{") state.braces++;
+    else if (ch === "}" && state.braces > 0) state.braces--;
+  }
+
+  return line.slice(0, endIdx).trimEnd();
+}
+
+function parseDelegateClause(
+  text: string,
+  symbolName: string
+): { receiver: string; targetMethod: string } | null {
+  const toMatch = text.match(
+    /(?:^|[\s,(])(?::to\s*=>|\bto\s*:)\s*(?::|["'])(@*[a-zA-Z_][a-zA-Z0-9_?!]*)/
+  );
+  if (!toMatch?.[1]) return null;
+  const receiver = toMatch[1].replace(/^@+/, "");
+  if (!receiver) return null;
+
+  let prefixStr = "";
+  if (/(?:^|[\s,(])(?::prefix\s*=>|\bprefix\s*:)\s*true\b/.test(text)) {
+    prefixStr = `${receiver}_`;
+  } else {
+    const customPrefixMatch = text.match(
+      /(?:^|[\s,(])(?::prefix\s*=>|\bprefix\s*:)\s*(?::|["'])([a-zA-Z_][a-zA-Z0-9_]*)/
+    );
+    if (customPrefixMatch?.[1]) {
+      prefixStr = `${customPrefixMatch[1]}_`;
+    }
+  }
+
+  const targetMethod =
+    prefixStr && symbolName.startsWith(prefixStr)
+      ? symbolName.slice(prefixStr.length)
+      : symbolName;
+  if (!targetMethod) return null;
+  return { receiver, targetMethod };
+}
+
+/**
+ * Lazily extracts `{ receiver, targetMethod }` from a `delegate` declaration
+ * signature or bounded single statement for warm `v0.3.5`/`v0.3.6` snapshots
+ * that predate `delegateTo`. Supports both keyword and hash-rocket syntax.
+ */
+export function parseDelegateMetadataFromText(
+  sourceText: string,
+  lineIndex: number,
+  symbolName: string,
+  signature?: string
+): { receiver: string; targetMethod: string } | null {
+  if (signature) {
+    const fromSig = parseDelegateClause(signature, symbolName);
+    if (fromSig) return fromSig;
+  }
+
+  const lines = sourceText.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return null;
+
+  const state = { parens: 0, brackets: 0, braces: 0 };
+  const collected: string[] = [];
+  const maxLines = Math.min(lines.length, lineIndex + 12);
+
+  for (let i = lineIndex; i < maxLines; i++) {
+    const cleaned = stripTrailingCommentAndMeasureDelims(lines[i]!, state);
+    if (cleaned.length > 0) {
+      collected.push(cleaned);
+    }
+    const endsWithContinuation =
+      cleaned.endsWith(",") || cleaned.endsWith("\\");
+    const hasOpenDelim =
+      state.parens > 0 || state.brackets > 0 || state.braces > 0;
+    if (!endsWithContinuation && !hasOpenDelim) {
+      break;
+    }
+  }
+
+  const statementText = collected.join(" ");
+  if (!statementText) return null;
+  return parseDelegateClause(statementText, symbolName);
+}
+
+const SCHEMA_FLAG_BLOCK_NODES = new Set([
+  "DefNode",
+  "ClassNode",
+  "ModuleNode",
+  "IfNode",
+  "UnlessNode",
+  "CaseNode",
+  "CaseMatchNode",
+  "WhileNode",
+  "UntilNode",
+  "ForNode",
+  "BeginNode",
+  "BlockNode",
+  "LambdaNode",
+]);
+
+/**
+ * Lazily inspects a class body's direct statements and `class << self` blocks
+ * via `@ruby/prism` AST parsing for `self.table_name = "..."` and
+ * `self.abstract_class = true` when hydrating from a warm `v0.3.5`/`v0.3.6`
+ * snapshot lacking `abstractClass` (or `tableName`).
+ */
+export function extractClassSchemaFlagsFromSource(
+  sourceText: string,
+  startLine: number,
+  endLine: number
+): { tableName?: string; abstractClass?: boolean } {
+  const parsed = parseRubySync(sourceText);
+  if (!parsed) {
+    return {};
+  }
+
+  // Locate the ClassNode starting at `startLine` (or tightly matching `[startLine, endLine]`)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let targetClass: any = null;
+  const findStack: Node[] = [parsed.result.value];
+  while (findStack.length > 0) {
+    const cur = findStack.pop()!;
+    const type = cur.constructor.name;
+    if (type === "ClassNode") {
+      const cRange = locationToRange(parsed.mapper, cur.location);
+      if (cRange.start.line === startLine) {
+        targetClass = cur;
+        if (cRange.end.line === endLine) break;
+      }
+    }
+    for (const child of cur.compactChildNodes()) {
+      if (child) findStack.push(child);
+    }
+  }
+
+  if (!targetClass?.body) {
+    return {};
+  }
+
+  let tableName: string | undefined;
+  let abstractClass = false;
+
+  const walkClassBody = (node: Node): void => {
+    const type = node.constructor.name;
+    if (SCHEMA_FLAG_BLOCK_NODES.has(type)) {
+      return;
+    }
+
+    if (type === "CallNode") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const call = node as any;
+      if (
+        call.receiver?.constructor?.name === "SelfNode" &&
+        (call.name === "table_name=" || call.name === "abstract_class=")
+      ) {
+        const args: unknown[] = Array.isArray(call.arguments_?.arguments_)
+          ? call.arguments_.arguments_
+          : [];
+        if (args.length > 0) {
+          if (call.name === "table_name=" && !tableName) {
+            const explicitTable = readSymbolOrStringValue(args[0]);
+            if (explicitTable) tableName = explicitTable;
+          } else if (
+            call.name === "abstract_class=" &&
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (args[0] as any)?.constructor?.name === "TrueNode"
+          ) {
+            abstractClass = true;
+          }
+        }
+      }
+      return;
+    }
+
+    // Descend through `StatementsNode` and `SingletonClassNode` (`class << self`)
+    for (const child of node.compactChildNodes()) {
+      if (child) walkClassBody(child);
+    }
+  };
+
+  walkClassBody(targetClass.body);
+
+  return {
+    ...(tableName ? { tableName } : {}),
+    ...(abstractClass ? { abstractClass: true } : {}),
+  };
 }
