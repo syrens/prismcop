@@ -24,6 +24,7 @@ import {
   CONFIG_MARKER_FILES,
   DEFAULT_TARGET_RUBY_VERSION,
   findProjectRoot,
+  isErbTemplateFile,
   isFileExcluded,
   isPathInside,
   isRailsContext,
@@ -511,16 +512,18 @@ export class WorkspaceManager {
   } {
     if (isVirtualUri(uri)) {
       const effectiveSettings = this.getSettings();
+      const virtualPath =
+        uri.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:/, "") || "Untitled.rb";
       return {
         effectiveSettings,
-        filePath: uri.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:/, "") || "Untitled.rb",
+        filePath: virtualPath,
         workspaceRoot: undefined,
         config: this.buildVirtualDocumentConfig(
           effectiveSettings.targetRubyVersion,
           effectiveSettings.lintMode,
           effectiveSettings.targetRailsVersion
         ),
-        excluded: false,
+        excluded: isErbTemplateFile(virtualPath),
       };
     }
 
@@ -537,7 +540,9 @@ export class WorkspaceManager {
       effectiveSettings.lintMode,
       effectiveSettings.targetRailsVersion
     );
-    const excluded = isFileExcluded(canonicalFile, workspaceRoot, config);
+    const excluded =
+      isErbTemplateFile(canonicalFile) ||
+      isFileExcluded(canonicalFile, workspaceRoot, config);
 
     return {
       effectiveSettings,
@@ -1591,8 +1596,9 @@ export class WorkspaceManager {
     liveDoc?: LiveDocumentSnapshot
   ): CodeAction[] {
     const effectiveSettings = this.getSettings(uri);
-    if (!effectiveSettings.enable) {
+    if (!effectiveSettings.enable || isErbTemplateFile(uriToFilePath(uri))) {
       this.fixerStore.delete(uri);
+      this.parsedDocs.delete(uri);
       return [];
     }
 

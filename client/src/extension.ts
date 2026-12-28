@@ -470,7 +470,7 @@ export function activate(context: vscode.ExtensionContext): void {
           label: `$(filter) Toggle Lint Mode (Currently: ${lintMode ? "ON" : "OFF"})`,
           description: lintMode
             ? "Lint/* + Security/* only"
-            : "Full 73-cop suite",
+            : "Full 83-cop suite",
           actionId: "toggleLintMode",
         },
         {
@@ -557,7 +557,7 @@ export function activate(context: vscode.ExtensionContext): void {
               resolveConfigTarget("lintMode")
             );
             void vscode.window.showInformationMessage(
-              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 73-cop suite)"}.`
+              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 83-cop suite)"}.`
             );
           } catch (err: unknown) {
             const detail = err instanceof Error ? err.message : String(err);

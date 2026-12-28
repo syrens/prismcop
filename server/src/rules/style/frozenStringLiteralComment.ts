@@ -7,6 +7,9 @@ const FROZEN_MAGIC_REGEX =
 const ENCODING_OR_SHEBANG_REGEX =
   /^(?:#!|#\s*(?:-\*-\s*)?(?:en)?coding\s*[:=])/i;
 
+const NON_RUBY_TEMPLATE_EXT_RE =
+  /\.(?:erb|rhtml|rxml|haml|slim|liquid)$/i;
+
 interface LineInfo {
   startByte: number;
   endByte: number; // excludes trailing \r and \n
@@ -56,6 +59,13 @@ export const frozenStringLiteralCommentRule: LintRule = {
   minRubyVersion: { major: 2, minor: 3 },
   nodeTypes: ["ProgramNode"],
   check(_node, ctx) {
+    if (
+      NON_RUBY_TEMPLATE_EXT_RE.test(ctx.filePath.trim()) ||
+      NON_RUBY_TEMPLATE_EXT_RE.test(ctx.relativePath.trim())
+    ) {
+      return;
+    }
+
     const contentWithoutBom =
       ctx.source.charCodeAt(0) === 0xfeff ? ctx.source.slice(1) : ctx.source;
     if (contentWithoutBom.trim().length === 0) return;
