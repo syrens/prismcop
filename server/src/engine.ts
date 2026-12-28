@@ -6,6 +6,7 @@ import {
   compareRubyVersions,
   computeRelativePath,
   DEFAULT_TARGET_RUBY_VERSION_PARTS,
+  isErbTemplateFile,
   isRuleExcludedForFile,
   isWindowsDrivePath,
   normalizePosixPath,
@@ -203,6 +204,10 @@ export class LintEngine {
     config: WorkspaceConfig,
     workspaceRoot?: string
   ): LintOffense[] {
+    if (isErbTemplateFile(filePath)) {
+      return [];
+    }
+
     const relativePath = resolveDocumentRelativePath(
       filePath,
       workspaceRoot,
@@ -210,6 +215,7 @@ export class LintEngine {
     );
     const rulesByNodeType = new Map<string, LintRule[]>();
 
+    const activeRules: LintRule[] = [];
     for (const rule of this.rules) {
       if (!isRuleActive(rule, config, this.forcedRules)) continue;
       if (
@@ -220,6 +226,7 @@ export class LintEngine {
       ) {
         continue;
       }
+      activeRules.push(rule);
 
       for (const nodeType of rule.nodeTypes) {
         let list = rulesByNodeType.get(nodeType);
@@ -239,7 +246,11 @@ export class LintEngine {
       length: error.location.length,
     }));
 
-    if (rulesByNodeType.size === 0) {
+    const redundantRule = activeRules.find(
+      (r) => r.code === "Lint/RedundantCopDisableDirective"
+    );
+
+    if (rulesByNodeType.size === 0 && !redundantRule) {
       return syntaxOffenses;
     }
 
@@ -337,13 +348,72 @@ export class LintEngine {
       }
     }
 
-    // Filter out offenses suppressed by inline `# rubocop:disable` directives
+    // Filter out offenses suppressed by inline `# rubocop:disable` / `# prismcop:disable` directives
     const ruleOffenses = rawOffenses.filter((offense) => {
       const startLine = parsed.mapper.byteOffsetToPosition(
         offense.startOffset
       ).line;
       return !directives.isDisabled(offense.code, startLine);
     });
+
+    // Post-walk check for `Lint/RedundantCopDisableDirective` (strictly after all other rules)
+    if (redundantRule) {
+      const knownCops = new Set<string>(this.rules.map((r) => r.code));
+      knownCops.add("Lint/Syntax");
+      const knownDepts = new Set<string>(
+        [...knownCops].map((c) => getDepartment(c))
+      );
+
+      const activeCops = new Set<string>();
+      const activeDepts = new Set<string>();
+      for (const r of activeRules) {
+        if (r.code === "Lint/RedundantCopDisableDirective") continue;
+        activeCops.add(r.code);
+        activeDepts.add(getDepartment(r.code));
+      }
+      activeCops.add("Lint/Syntax");
+      activeDepts.add("Lint");
+
+      const redundantSeverity =
+        config.severityOverrides.get(redundantRule.code) ??
+        config.severityOverrides.get("Lint") ??
+        redundantRule.defaultSeverity;
+
+      for (const entry of directives.disableDirectives) {
+        if (directives.isRedundantDirectiveDisabled(entry.line)) continue;
+        for (const token of entry.cops) {
+          if (token === "Lint/RedundantCopDisableDirective") {
+            // Never self-report or loop on explicit disables of this cop
+            continue;
+          }
+
+          let shouldCheck = false;
+          if (token === "all") {
+            shouldCheck = activeCops.size > 0;
+          } else if (token.includes("/")) {
+            shouldCheck = knownCops.has(token) && activeCops.has(token);
+          } else {
+            shouldCheck = knownDepts.has(token) && activeDepts.has(token);
+          }
+
+          if (!shouldCheck) continue;
+
+          const wasUsed =
+            token === "all"
+              ? entry.usedTokens.size > 0
+              : entry.usedTokens.has(token);
+          if (!wasUsed) {
+            ruleOffenses.push({
+              code: redundantRule.code,
+              message: `Unnecessary disabling of \`${token}\` — no matching offense was suppressed; remove the redundant directive.`,
+              severity: redundantSeverity,
+              startOffset: entry.startOffset,
+              length: entry.length,
+            });
+          }
+        }
+      }
+    }
 
     return [...syntaxOffenses, ...ruleOffenses];
   }

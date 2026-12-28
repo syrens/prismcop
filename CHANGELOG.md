@@ -2,6 +2,26 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.8] - 2026-12-28
+
+### Added
+
+- **10 New Mentorship, Compatibility & Security Cops (83 Total Cops across 11 Departments: 82 Rules + `Lint/Syntax`; `INDEX_CACHE_SCHEMA_VERSION = 3` unchanged):**
+  - **`SyntaxCompat/AnonymousBlockForwarding` (`<= 3.0`):** Flags Ruby 3.1+ anonymous block forwarding (`def m(&)` / `foo(&)`).
+  - **`SyntaxCompat/AnonymousRestForwarding` (`<= 3.1`):** Flags Ruby 3.2+ anonymous `*` / `**` forwarding inside call argument lists (including `foo(a: 1, **)`), skipping bare `def m(*)` / `def m(**)` declarations and multi-assignments.
+  - **`SyntaxCompat/ItBlockParameter` (`<= 3.3`):** Flags Ruby 3.4+ implicit `it` block/lambda parameters (handling Prism's `version: "3.3"` `CallNode("it")` parse path), guarded against local vars, params, `def it`, `||` pipes, and RSpec `it` / `let(:it)` helpers.
+  - **`Security/JSONLoad`:** Flags `JSON.load` / `::JSON.load` with `safe: false` 1-arg autofix to `JSON.parse` (diagnostic-only for 2+ args or `create_additions`) + guide (`docs/cops/security/json_load.md`).
+  - **`Security/IoMethods`:** Flags non-array `IO.popen` calls (skipping array-form `IO.popen(["cmd", arg])`) and dynamic/pipe-prefixed `IO.{read,binread,readlines,foreach,write,binwrite}` calls (skipping static non-pipe literals, `File.*`, and `IO.sysopen`) + guide (`docs/cops/security/io_methods.md`).
+  - **`Rails/SqlInjection` *(PrismCop-native)*:** Flags unsafe string interpolation in ActiveRecord query methods and `Arel.sql` (allowing `quote`, `quote_column_name`, `sanitize_sql*`, `table_name`, and `quoted_table_name`) + guide (`docs/cops/rails/sql_injection.md`).
+  - **`Lint/SafeNavigationChain`:** Flags unsafe `.method`, binary op, and `[]` calls chained directly after `&.` (with standard `NilClass` / ActiveSupport allowlist) + guide (`docs/cops/lint/safe_navigation_chain.md`).
+  - **`Lint/ReturnInVoidContext`:** Flags value-returning `return <expr>` inside `initialize` and setter (`def foo=`) methods (excluding `[]=`, comparisons, `def self.initialize`, lambdas, and nested `def`s) + guide (`docs/cops/lint/return_in_void_context.md`).
+  - **`Lint/AmbiguousAssignment`:** Flags `=-`, `=+`, `=*`, `=!` with whitespace before `=` and zero whitespace after `=` across variable/constant/setter writes (including `a.b =-1` and `a[:k] =- 1`, skipping default parameters, spaced assignments, compact `x=-1`, and stabby lambdas `x =-> { 1 }`) + guide (`docs/cops/lint/ambiguous_assignment.md`).
+  - **`Lint/RedundantCopDisableDirective`:** Tracks per-directive-instance `usedTokens` in `server/src/directives.ts` / `engine.ts` for `# rubocop:` and `# prismcop:` block/inline disables, department disables, and `all` — diagnostic-only, ignoring unknown third-party cops and inactive version-gated/disabled PrismCop cops, never self-satisfying or looping + guide (`docs/cops/lint/redundant_cop_disable_directive.md`).
+
+### Fixed
+
+- **Ignore `.erb` templates during linting, formatting, and autofix:** Skip `/\.erb$/i` files (`.html.erb`, `.text.erb`, `.js.erb`, `.json.erb`, `.turbo_stream.erb`, etc.) across `LintEngine`, LSP validation/formatting/save-time autofix/`codeAction` (even when mapped to `languageId: "ruby"`), and direct CLI / `--stdin` runs, while preserving controller-to-view `F12` navigation. Added defense-in-depth template extension skipping (`erb`, `rhtml`, `rxml`, `haml`, `slim`, `liquid`) in `Style/FrozenStringLiteralComment`.
+
 ## [0.3.7] - 2026-12-25
 
 ### Added

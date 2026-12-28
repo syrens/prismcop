@@ -1,12 +1,16 @@
 import type { LintRule } from "../types.js";
 
+import { anonymousBlockForwardingRule } from "./syntax_compat/anonymousBlockForwarding.js";
+import { anonymousRestForwardingRule } from "./syntax_compat/anonymousRestForwarding.js";
 import { endlessMethodRule } from "./syntax_compat/endlessMethod.js";
 import { hashValueOmissionRule } from "./syntax_compat/hashValueOmission.js";
+import { itBlockParameterRule } from "./syntax_compat/itBlockParameter.js";
 import { numberedParametersRule } from "./syntax_compat/numberedParameters.js";
 import { patternMatchingRule } from "./syntax_compat/patternMatching.js";
 import { safeNavigationRule } from "./syntax_compat/safeNavigation.js";
 import { squigglyHeredocRule } from "./syntax_compat/squigglyHeredoc.js";
 
+import { ambiguousAssignmentRule } from "./lint/ambiguousAssignment.js";
 import { assignmentInConditionRule } from "./lint/assignmentInCondition.js";
 import { debuggerRule } from "./lint/debugger.js";
 import { disableCommentWithoutReasonRule } from "./lint/disableCommentWithoutReason.js";
@@ -16,7 +20,10 @@ import { duplicateMethodsRule } from "./lint/duplicateMethods.js";
 import { emptyEnsureRule } from "./lint/emptyEnsure.js";
 import { floatComparisonRule } from "./lint/floatComparison.js";
 import { predicateReturnRule } from "./lint/predicateReturn.js";
+import { redundantCopDisableDirectiveRule } from "./lint/redundantCopDisableDirective.js";
 import { rescueExceptionRule } from "./lint/rescueException.js";
+import { returnInVoidContextRule } from "./lint/returnInVoidContext.js";
+import { safeNavigationChainRule } from "./lint/safeNavigationChain.js";
 import { shadowingOuterLocalVariableRule } from "./lint/shadowingOuterLocalVariable.js";
 import { suppressedExceptionRule } from "./lint/suppressedException.js";
 import { unreachableCodeRule } from "./lint/unreachableCode.js";
@@ -47,12 +54,15 @@ import { redirectBackOrToRule } from "./rails/redirectBackOrTo.js";
 import { reversibleMigrationRule } from "./rails/reversibleMigration.js";
 import { saveBangRule } from "./rails/saveBang.js";
 import { skipsModelValidationsRule } from "./rails/skipsModelValidations.js";
+import { sqlInjectionRule } from "./rails/sqlInjection.js";
 import { strongParametersExpectRule } from "./rails/strongParametersExpect.js";
 import { timeZoneRule } from "./rails/timeZone.js";
 import { whereExistsRule } from "./rails/whereExists.js";
 import { whereNotRule } from "./rails/whereNot.js";
 
 import { evalRule } from "./security/eval.js";
+import { ioMethodsRule } from "./security/ioMethods.js";
+import { jsonLoadRule } from "./security/jsonLoad.js";
 import { marshalLoadRule } from "./security/marshalLoad.js";
 import { securityOpenRule } from "./security/open.js";
 import { yamlLoadRule } from "./security/yamlLoad.js";
@@ -91,11 +101,15 @@ export const SYNTAX_COMPAT_RULES: readonly LintRule[] = [
   patternMatchingRule,
   endlessMethodRule,
   hashValueOmissionRule,
+  anonymousBlockForwardingRule,
+  anonymousRestForwardingRule,
+  itBlockParameterRule,
 ];
 
 export const LINT_RULES: readonly LintRule[] = [
   debuggerRule,
   disableCommentWithoutReasonRule,
+  ambiguousAssignmentRule,
   assignmentInConditionRule,
   duplicateBranchRule,
   duplicateHashKeyRule,
@@ -103,7 +117,10 @@ export const LINT_RULES: readonly LintRule[] = [
   emptyEnsureRule,
   floatComparisonRule,
   predicateReturnRule,
+  redundantCopDisableDirectiveRule,
   rescueExceptionRule,
+  returnInVoidContextRule,
+  safeNavigationChainRule,
   shadowingOuterLocalVariableRule,
   suppressedExceptionRule,
   unreachableCodeRule,
@@ -133,6 +150,7 @@ export const RAILS_RULES: readonly LintRule[] = [
   httpStatusRule,
   saveBangRule,
   skipsModelValidationsRule,
+  sqlInjectionRule,
   strongParametersExpectRule,
   timeZoneRule,
   environmentVariableAccessRule,
@@ -144,6 +162,8 @@ export const RAILS_RULES: readonly LintRule[] = [
 
 export const SECURITY_RULES: readonly LintRule[] = [
   evalRule,
+  ioMethodsRule,
+  jsonLoadRule,
   securityOpenRule,
   yamlLoadRule,
   marshalLoadRule,

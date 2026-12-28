@@ -12,6 +12,7 @@ import {
   computeRelativePath,
   findConfigFile,
   findProjectRoot,
+  isErbTemplateFile,
   isFileExcluded,
   isPathInside,
   loadWorkspaceConfig,
@@ -306,6 +307,7 @@ export function parseCliArgs(
 }
 
 function isRubyTargetFile(filePath: string): boolean {
+  if (isErbTemplateFile(filePath)) return false;
   const base = path.basename(filePath);
   if (RUBY_BASENAMES.has(base)) return true;
   return RUBY_EXTENSIONS.has(path.extname(base).toLowerCase());
@@ -314,7 +316,9 @@ function isRubyTargetFile(filePath: string): boolean {
 function collectRubyFiles(targetPath: string, results: string[]): void {
   const stats = statSync(targetPath);
   if (stats.isFile()) {
-    results.push(canonicalizePath(targetPath));
+    if (!isErbTemplateFile(targetPath)) {
+      results.push(canonicalizePath(targetPath));
+    }
     return;
   }
   if (!stats.isDirectory()) return;
@@ -536,16 +540,21 @@ export async function runCli(
 
   if (opts.stdinFilename) {
     // Cache and worker pool are bypassed for --stdin
-    const stdinSource =
-      io.stdinText !== undefined ? io.stdinText : await readStdinAll();
-    const absVirtual = path.resolve(cwd, opts.stdinFilename);
-    const resolved = resolveConfigForFile(absVirtual);
-    if (configParseError) {
-      stderr(`${configParseError}\n`);
-      return 2;
+    if (isErbTemplateFile(opts.stdinFilename)) {
+      fileReports.push({ path: opts.stdinFilename, offenses: [] });
+      io.onStats?.({ cacheHits: 0, cacheMisses: 0, workersUsed: 0 });
+    } else {
+      const stdinSource =
+        io.stdinText !== undefined ? io.stdinText : await readStdinAll();
+      const absVirtual = path.resolve(cwd, opts.stdinFilename);
+      const resolved = resolveConfigForFile(absVirtual);
+      if (configParseError) {
+        stderr(`${configParseError}\n`);
+        return 2;
+      }
+      await lintContent(opts.stdinFilename, absVirtual, stdinSource, false, resolved);
+      io.onStats?.({ cacheHits: 0, cacheMisses: 1, workersUsed: 1 });
     }
-    await lintContent(opts.stdinFilename, absVirtual, stdinSource, false, resolved);
-    io.onStats?.({ cacheHits: 0, cacheMisses: 1, workersUsed: 1 });
   } else {
     const rawTargets = opts.paths.length > 0 ? opts.paths : ["."];
     const discoveredFiles: Array<{ absFile: string; isDirectFile: boolean }> = [];

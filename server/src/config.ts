@@ -21,6 +21,17 @@ export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = [
   ".git/**",
 ];
 
+const ERB_TEMPLATE_EXT_RE = /\.erb$/i;
+
+/**
+ * Returns true for ERB template files (`.erb`, `.html.erb`, `.text.erb`,
+ * `.js.erb`, `.json.erb`, `.turbo_stream.erb`, etc.), which must never be
+ * linted, formatted, or auto-fixed as plain Ruby.
+ */
+export function isErbTemplateFile(filePath: string): boolean {
+  return ERB_TEMPLATE_EXT_RE.test(filePath.trim());
+}
+
 export const CONFIG_MARKER_FILES: readonly string[] = [
   ".prismcop.yml",
   ".rubocop.yml",
