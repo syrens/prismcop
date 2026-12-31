@@ -21,15 +21,16 @@ export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = [
   ".git/**",
 ];
 
-const ERB_TEMPLATE_EXT_RE = /\.erb$/i;
+const NON_RUBY_TEMPLATE_EXT_RE = /\.(?:erb|rhtml|rxml|haml|slim|liquid)$/i;
 
 /**
- * Returns true for ERB template files (`.erb`, `.html.erb`, `.text.erb`,
- * `.js.erb`, `.json.erb`, `.turbo_stream.erb`, etc.), which must never be
- * linted, formatted, or auto-fixed as plain Ruby.
+ * Returns true for non-Ruby markup/template files (`.erb`, `.html.erb`,
+ * `.text.erb`, `.turbo_stream.erb`, `.rhtml`, `.rxml`, `.haml`, `.slim`,
+ * `.liquid`), while keeping pure-Ruby `.jbuilder` and `.builder` templates
+ * active.
  */
-export function isErbTemplateFile(filePath: string): boolean {
-  return ERB_TEMPLATE_EXT_RE.test(filePath.trim());
+export function isNonRubyTemplateFile(filePath: string): boolean {
+  return NON_RUBY_TEMPLATE_EXT_RE.test(filePath.trim());
 }
 
 export const CONFIG_MARKER_FILES: readonly string[] = [

@@ -7,10 +7,10 @@
 ## Why PrismCop?
 
 - **Zero Host Dependencies:** Runs 100% in Node.js via `@ruby/prism` WASM—ideal for Docker-only workflows, Windows, and low-spec machines.
-- **RuboCop-Compatible Linting & Auto-Fix:** 83 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + safe `inherit_from`, `.prismcop_todo.yml` baseline generator, safe/unsafe quick-fixes, `Format Document`, and an interactive Status Bar Quick-Pick menu with **Show Effective Config**.
+- **RuboCop-Compatible Linting & Auto-Fix:** 86 cops across 11 departments, `.prismcop.yml`/`.rubocop.yml` + safe `inherit_from`, `.prismcop_todo.yml` baseline generator, safe/unsafe quick-fixes, `Format Document`, and an interactive Status Bar Quick-Pick menu with **Show Effective Config**.
 - **Zero-Dependency Navigation & Refactoring:** `Cmd + Click` Go to Definition (including `delegate` jump-through, `config/routes.rb` helpers, `ActiveSupport::Concern` MRO, `db/schema.rb` columns, and Rails views/partials), rich Hover popovers (ActiveRecord model schema cards, delegation breadcrumbs, YARD tags, lazy source body previews, visibility badges, and clickable links), Find All References (`Shift + F12`), Safe Rename (`F2`), AST Block Toggle (`{ ... } ↔ do ... end`), Guard Clause Toggle, Flip `if` ↔ `unless`, Workspace Symbols (`Cmd + T`), and Outline.
 - **Featherweight & Fast:** Persistent disk cache (`<150ms` warm boot), `stat`-only incremental reconciliation, time-sliced CPU scheduling, and `*_spec.rb` skipped in background scans by default.
-- **Multi-Ruby (`2.1.5`–`4.0+`) & Multi-Rails (`3.2`–`8.x`):** Automatic per-project version and root discovery—even across multiple apps open in a single window.
+- **Multi-Ruby (`2.1.5`–`4.1+`) & Multi-Rails (`3.2`–`8.x`):** Automatic per-project version and root discovery—even across multiple apps open in a single window.
 - **Built-In Mentorship:** Clickable cop codes open concise Bad-vs-Good guides under [`docs/cops/`](docs/cops/).
 
 ## Quick Start (30 Seconds)
@@ -29,12 +29,12 @@
 
 > **Tip:** Click `PrismCop: ✓` in the Status Bar for one-click actions (Safe Auto-Fix, Generate `.prismcop_todo.yml` Baseline, Show Effective Config, Toggle Lint Mode, Toggle Code Navigation for Ruby LSP/Solargraph users, Rebuild Symbol Index, or Restart Server), or press `Cmd + .` on `{`/`do`/`if`/`unless` for AST refactors.
 
-## Included Rules (83 Cops / 11 Departments)
+## Included Rules (86 Cops / 11 Departments)
 
 | Department               | Count | What It Catches                                                                        |
 | :----------------------- | :---: | :------------------------------------------------------------------------------------- |
 | `Rails/*`                |  27   | ActiveRecord traps (`PluckInWhere`, `ReversibleMigration`, `StrongParametersExpect`, `SqlInjection`, `FindEach`, `FindBy`, `FindByOrAssignmentMemoization`, `Pluck`, `WhereExists`, `WhereNot`, `DuplicateAssociation`), `RedirectBackOrTo`, `MultipleRoutePaths`, `NegateInclude`, XSS, timezones |
-| `Lint/*`                 |  22   | Real-time `Lint/Syntax`, debuggers, bare/redundant disable comments, ambiguous assignments, safe-navigation chains, return in void context, duplicate branches/methods, shadowing, unused args/vars, `rescue Exception` |
+| `Lint/*`                 |  25   | Real-time `Lint/Syntax`, debuggers, bare/redundant disable comments, Ruby 4 deprecations (`ObjectSpaceId2Ref`, `ToSetArguments`, `Ruby2Keywords`), ambiguous assignments, safe-navigation chains, return in void context, duplicate branches/methods, shadowing, unused args/vars, `rescue Exception` |
 | `SyntaxCompat/*`         |   9   | Ruby `2.1`–`3.4` syntax incompatibilities (`&.`, `<<~`, `_1`, pattern matching, `def f = x`, `{ a: }`, `&`/`*`/`**` forwarding, `it`) |
 | `Style/*`                |   6   | `frozen_string_literal`, hash rockets, guard clauses, redundant `return`, docs         |
 | `Security/*`             |   6   | Dynamic `eval`, unsafe `open`/`URI.open`/`IO.*`, `JSON.load`, `YAML.load` (`<= 3.0`), `Marshal.load` |
@@ -44,7 +44,7 @@
 | `Bundler/*`, `Gemspec/*` |   2   | Duplicate `gem` declarations and missing `required_ruby_version`                       |
 | `Metrics/*`              |   1   | Method cyclomatic complexity (`Max: 10`)                                               |
 
-See [docs/RULES.md](docs/RULES.md) for the full 83-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
+See [docs/RULES.md](docs/RULES.md) for the full 86-cop matrix, Ruby/Rails version compatibility, and mentorship guides.
 
 ## Zero-Ruby CLI
 

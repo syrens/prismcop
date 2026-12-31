@@ -1,10 +1,10 @@
 # PrismCop Rules & Version Compatibility Reference
 
-PrismCop ships **83 RuboCop-compatible cops across 11 departments** (82 AST/layout/directive rules + real-time `Lint/Syntax`), with cached automatic Ruby (`1.8`–`4.0+`) and Rails (`3.2`–`8.x`) version gating.
+PrismCop ships **86 RuboCop-compatible cops across 11 departments** (85 AST/layout/directive rules + real-time `Lint/Syntax`), with cached automatic Ruby (`1.8`–`4.1+`) and Rails (`3.2`–`8.x`) version gating.
 
 ---
 
-## Ruby (`2.1.5`–`4.0+`) & Rails (`3.2`–`8.x`) Compatibility Matrix
+## Ruby (`2.1.5`–`4.1+`) & Rails (`3.2`–`8.x`) Compatibility Matrix
 
 - **`TargetRubyVersion` priority:** `prismcop.targetRubyVersion` / `--target-ruby-version` → `.prismcop.yml`/`.rubocop.yml` (`AllCops.TargetRubyVersion` or top-level `TargetRubyVersion`) → `.ruby-version`/`.tool-versions` → `Gemfile.lock` (`RUBY VERSION`) → pinned `Gemfile` `ruby` directive → unknown (`null`, keeping modern mentorship cops active).
 - **`TargetRailsVersion` priority:** `prismcop.targetRailsVersion` / `--target-rails-version` → `.prismcop.yml`/`.rubocop.yml` (`AllCops.TargetRailsVersion`) → `Gemfile.lock` (`rails`/`activerecord`/`railties`) → pinned `Gemfile` constraints.
@@ -16,14 +16,14 @@ PrismCop ships **83 RuboCop-compatible cops across 11 departments** (82 AST/layo
 | **Ruby `2.3`–`2.6`**  | Enables `Style/FrozenStringLiteralComment` (`>= 2.3`), `SyntaxCompat/NumberedParameters`, `SyntaxCompat/PatternMatching`, `SyntaxCompat/EndlessMethod`, `SyntaxCompat/HashValueOmission`, `Security/YAMLLoad`.                                                                      |
 | **Ruby `2.7`–`3.0`**  | Enables `SyntaxCompat/EndlessMethod` (`<= 2.7`), `SyntaxCompat/HashValueOmission` (`<= 3.0`), `SyntaxCompat/AnonymousBlockForwarding` (`<= 3.0`), `SyntaxCompat/AnonymousRestForwarding` (`<= 3.1`), `SyntaxCompat/ItBlockParameter` (`<= 3.3`), `Security/YAMLLoad` (`<= 3.0`). |
 | **Ruby `3.1`–`3.3`** | Enables `SyntaxCompat/AnonymousRestForwarding` (`<= 3.1`) and `SyntaxCompat/ItBlockParameter` (`<= 3.3`); Psych 4 `YAML.load` safe by default (`Security/YAMLLoad` skipped). |
-| **Ruby `3.4`–`4.0+`** | All modern Ruby `3.4`/`4.0+` syntax (`it`, `&`/`*`/`**` forwarding, endless methods, pattern matching) accepted with zero false compatibility warnings. |
+| **Ruby `3.4`–`4.1+`** | All modern Ruby `3.4`/`4.0`/`4.1+` syntax (`it`, `&`/`*`/`**` forwarding, endless methods, pattern matching, leading logical operators on `>= 4.0`, trailing parameter commas on `>= 4.1`) accepted with zero false compatibility warnings. |
 | **Rails `3.2`**       | Skips `Rails/FindBy` (`>= 4.0`), `Rails/FindByOrAssignmentMemoization` (`>= 4.0`), `Rails/WhereNot` (`>= 4.0`), `Rails/PermitAllParameters` (`>= 4.0`), `Rails/SaveBang` `.update!` (`>= 4.0`), `Rails/EnumHash` (`>= 4.1`), `Rails/HttpPositionalArguments` (`>= 5.0`), `Rails/RedirectBackOrTo` (`>= 7.0`), and `Rails/StrongParametersExpect` (`>= 8.0`). |
 | **Rails `4.0`–`6.1`** | Enables `Rails/PluckInWhere`, `Rails/FindBy`, `Rails/FindByOrAssignmentMemoization`, `Rails/WhereNot`, `Rails/PermitAllParameters`, `Rails/EnumHash` (`>= 4.1`), and `Rails/HttpPositionalArguments` (`>= 5.0`); skips `Rails/RedirectBackOrTo` (`>= 7.0`) and `Rails/StrongParametersExpect` (`>= 8.0`). |
 | **Rails `7.0`–`8.x`** | Enables `Rails/RedirectBackOrTo` (`>= 7.0`), Rails 7+/8 positional `enum :status, [...]`, and `Rails/StrongParametersExpect` (`>= 8.0`). |
 
 ---
 
-## Included Rules (`v0.3.8` — 83 Total Cops across 11 Departments: 82 Rules + `Lint/Syntax`)
+## Included Rules (`v0.3.9` — 86 Total Cops across 11 Departments: 85 Rules + `Lint/Syntax`)
 
 ### `SyntaxCompat/*` — Multi-Ruby Compatibility Guards (9)
 
@@ -66,7 +66,7 @@ PrismCop ships **83 RuboCop-compatible cops across 11 departments** (82 AST/layo
 | `Performance/FlatMap`    | `>= 1.9`    | Flags `map`/`collect` chained with `.flatten(1)`.                        | Safe (`flat_map`)                                                        | —                                             |
 | `Performance/MapCompact` | `>= 2.7`    | Flags `map`/`collect` (with block or `&:sym`) chained with `.compact`.   | Unsafe (`filter_map`)                                                    | [Guide](cops/performance/map_compact.md)      |
 
-### `Lint/*` — Bug, Unused Code, Syntax & Debug Traps (22)
+### `Lint/*` — Bug, Unused Code, Syntax & Debug Traps (25)
 
 | Rule                                | Description                                                                                                                    | Auto-Fix                                                                 | Guide                                                    |
 | :---------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------- | :------------------------------------------------------- |
@@ -81,12 +81,15 @@ PrismCop ships **83 RuboCop-compatible cops across 11 departments** (82 AST/layo
 | `Lint/DuplicateMethods`             | Flags duplicate `def` definitions (separating instance vs. singleton methods) in the same class/module scope.                  | —                                                                        | [Guide](cops/lint/duplicate_methods.md)                  |
 | `Lint/EmptyEnsure`                  | Flags empty `ensure` blocks.                                                                                                   | —                                                                        | —                                                        |
 | `Lint/FloatComparison`              | Flags exact `==` / `!=` comparisons against floating-point literals.                                                           | —                                                                        | —                                                        |
+| `Lint/ObjectSpaceId2Ref`            | Flags `ObjectSpace._id2ref` / `::ObjectSpace._id2ref` (deprecated in Ruby 4.0, removed in Ruby 4.1).                           | —                                                                        | [Guide](cops/lint/object_space_id2_ref.md)               |
 | `Lint/PredicateReturn`              | Flags predicate methods (`def foo?`) returning non-boolean literals and pure boolean methods (`def foo`) missing a `?` suffix. | —                                                                        | [Guide](cops/lint/predicate_return.md)                   |
 | `Lint/RescueException`              | Flags `rescue Exception` and `rescue ::Exception` (exempts explicit bare `raise` re-raises).                                   | Unsafe (`StandardError`)                                                 | [Guide](cops/lint/rescue_exception.md)                   |
 | `Lint/ReturnInVoidContext`          | Flags `return <expr>` inside `initialize` and setter (`def foo=`) methods where Ruby discards the value.                       | —                                                                        | [Guide](cops/lint/return_in_void_context.md)             |
+| `Lint/Ruby2Keywords`                | Flags receiverless or `self.` `ruby2_keywords` calls with `>= 1` arg on Ruby `>= 3.0` (deprecated 4.1, removed 4.4).           | —                                                                        | [Guide](cops/lint/ruby2_keywords.md)                     |
 | `Lint/SafeNavigationChain`          | Flags unsafe `.method`, binary op, or `[]` calls chained directly after `&.` (with NilClass/ActiveSupport allowlist).          | —                                                                        | [Guide](cops/lint/safe_navigation_chain.md)              |
 | `Lint/ShadowingOuterLocalVariable`  | Flags block parameters shadowing outer local variables in the enclosing scope (skips `_` and `_`-prefixed parameters).         | —                                                                        | [Guide](cops/lint/shadowing_outer_local_variable.md)     |
 | `Lint/SuppressedException`          | Flags empty `rescue` blocks (without an explanatory comment) and inline `expr rescue nil`.                                     | —                                                                        | [Guide](cops/lint/suppressed_exception.md)               |
+| `Lint/ToSetArguments`               | Flags `.to_set(...)` / `&.to_set(...)` calls with non-block arguments (deprecated in Ruby 4.0, removed in Ruby 4.1).           | —                                                                        | [Guide](cops/lint/to_set_arguments.md)                   |
 | `Lint/UnreachableCode`              | Flags statements after unconditional `return`, `raise`, `break`, or `next`.                                                    | —                                                                        | [Guide](cops/lint/unreachable_code.md)                   |
 | `Lint/UnusedMethodArgument`         | Flags unused method parameters (skipping empty bodies, forwarding `super`, and `_`-prefixed names).                            | Safe (prefixes `_` on positional/rest/block args); Unsafe (keyword args) | [Guide](cops/lint/unused_method_argument.md)             |
 | `Lint/UnusedBlockArgument`          | Flags unused block parameters (`\|x\|`) (skipping empty bodies and `_`-prefixed names).                                        | Safe (prefixes `_`)                                                      | [Guide](cops/lint/unused_block_argument.md)              |

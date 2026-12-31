@@ -42,8 +42,8 @@ afterEach(() => {
 });
 
 describe("PrismCop v0.3.8", () => {
-  it("ships 82 rules (+ Lint/Syntax = 83 total cops) and preserves INDEX_CACHE_SCHEMA_VERSION = 3", () => {
-    expect(ALL_RULES).toHaveLength(82);
+  it("ships 85 rules (+ Lint/Syntax = 86 total cops) and preserves INDEX_CACHE_SCHEMA_VERSION = 3", () => {
+    expect(ALL_RULES).toHaveLength(85);
     expect(INDEX_CACHE_SCHEMA_VERSION).toBe(3);
   });
 

@@ -7,6 +7,8 @@ import {
   TransportKind,
 } from "vscode-languageclient/node";
 
+const NON_RUBY_TEMPLATE_EXT_RE = /\.(?:erb|rhtml|rxml|haml|slim|liquid)$/i;
+
 let client: LanguageClient | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -48,7 +50,11 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const updateStatusBar = (): void => {
     const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.languageId !== "ruby") {
+    if (
+      !editor ||
+      editor.document.languageId !== "ruby" ||
+      NON_RUBY_TEMPLATE_EXT_RE.test(editor.document.fileName.trim())
+    ) {
       statusBarItem.hide();
       return;
     }
@@ -470,7 +476,7 @@ export function activate(context: vscode.ExtensionContext): void {
           label: `$(filter) Toggle Lint Mode (Currently: ${lintMode ? "ON" : "OFF"})`,
           description: lintMode
             ? "Lint/* + Security/* only"
-            : "Full 83-cop suite",
+            : "Full 86-cop suite",
           actionId: "toggleLintMode",
         },
         {
@@ -531,7 +537,11 @@ export function activate(context: vscode.ExtensionContext): void {
       switch (picked.actionId) {
         case "fixAll": {
           const editor = vscode.window.activeTextEditor;
-          if (!editor || editor.document.languageId !== "ruby") {
+          if (
+            !editor ||
+            editor.document.languageId !== "ruby" ||
+            NON_RUBY_TEMPLATE_EXT_RE.test(editor.document.fileName.trim())
+          ) {
             void vscode.window.showWarningMessage(
               "PrismCop: Open a Ruby file to run Safe Auto-Fix."
             );
@@ -557,7 +567,7 @@ export function activate(context: vscode.ExtensionContext): void {
               resolveConfigTarget("lintMode")
             );
             void vscode.window.showInformationMessage(
-              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 83-cop suite)"}.`
+              `PrismCop: Lint Mode ${!lintMode ? "enabled (Lint/* + Security/* only)" : "disabled (full 86-cop suite)"}.`
             );
           } catch (err: unknown) {
             const detail = err instanceof Error ? err.message : String(err);

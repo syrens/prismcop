@@ -375,7 +375,7 @@ describe("v0.3.6 Section 2: .prismcop_todo.yml Baseline Generator & Safe inherit
 
 describe("v0.3.6 Section 3: 4 New Mentorship Cops (69 Total Cops)", () => {
   it("registers 68 AST/layout rules (+ Lint/Syntax = 69 total cops)", () => {
-    expect(ALL_RULES).toHaveLength(82);
+    expect(ALL_RULES).toHaveLength(85);
     const codes = new Set(ALL_RULES.map((r) => r.code));
     expect(codes.has("Lint/DisableCommentWithoutReason")).toBe(true);
     expect(codes.has("Rails/FindByOrAssignmentMemoization")).toBe(true);

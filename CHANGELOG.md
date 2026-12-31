@@ -2,6 +2,21 @@
 
 All notable changes to **PrismCop** will be documented in this file.
 
+## [0.3.9] - 2026-12-31
+
+### Added
+
+- **Ruby 4.1 Parser Grammar Mapping (`server/src/parser.ts`):** Updated `prismVersionForTarget` to pass `"4.1"` for target Ruby `>= 4.1` (leaving `"@ruby/prism": "~2.1.0"` untouched), enabling zero-error parsing of Ruby 4.0 leading logical operators (`&&`, `||`, `and`, `or`) on `>= 4.0` and Ruby 4.1 trailing parameter commas (`def foo(a:, b:,); end`, `def foo(a, b,); end`) on `>= 4.1`.
+- **3 New Ruby 4.0 / 4.1 Upgrade Cops (86 Total Cops across 11 Departments: 85 Rules + `Lint/Syntax`; `INDEX_CACHE_SCHEMA_VERSION = 3` unchanged):**
+  - **`Lint/ObjectSpaceId2Ref`:** Flags `ObjectSpace._id2ref` / `::ObjectSpace._id2ref` (deprecated in Ruby 4.0, removed in Ruby 4.1) + guide (`docs/cops/lint/object_space_id2_ref.md`).
+  - **`Lint/ToSetArguments`:** Flags `.to_set(...)` / `&.to_set(...)` calls with non-block arguments (deprecated in Ruby 4.0, removed in Ruby 4.1; allows no-arg, block-only, and `&:id` calls) + guide (`docs/cops/lint/to_set_arguments.md`).
+  - **`Lint/Ruby2Keywords` (`>= 3.0`):** Flags receiverless or `self.` `ruby2_keywords` calls with `>= 1` argument (deprecated in Ruby 4.1, planned removal in Ruby 4.4) + guide (`docs/cops/lint/ruby2_keywords.md`).
+
+### Changed
+
+- **Unified Non-Ruby Template Guard (`server/src/config.ts`, `engine.ts`, `workspaceManager.ts`, `cli/src/index.ts`, `client/src/extension.ts`, `frozenStringLiteralComment.ts`):** Generalized `isErbTemplateFile` to `isNonRubyTemplateFile` covering `/\.(?:erb|rhtml|rxml|haml|slim|liquid)$/i` (keeping pure-Ruby `.jbuilder`/`.builder` active), hid the Status Bar / guarded `fixAll` on excluded template tabs mapped to `languageId: "ruby"` (`L2`), and short-circuited `getDefinition`, `getHover`, `getReferences`, `prepareRename`, `rename`, and `getDocumentSymbols` on template files while preserving controller-to-view `F12` jumps (`L3`).
+- **`Security/Open` copy refinement:** Clarified the diagnostic message for leading-pipe strings (static and interpolated `"|..."`) to note Ruby 4.0 removed pipe-command execution via `Kernel#open`.
+
 ## [0.3.8] - 2026-12-28
 
 ### Added
@@ -12,7 +27,7 @@ All notable changes to **PrismCop** will be documented in this file.
   - **`SyntaxCompat/ItBlockParameter` (`<= 3.3`):** Flags Ruby 3.4+ implicit `it` block/lambda parameters (handling Prism's `version: "3.3"` `CallNode("it")` parse path), guarded against local vars, params, `def it`, `||` pipes, and RSpec `it` / `let(:it)` helpers.
   - **`Security/JSONLoad`:** Flags `JSON.load` / `::JSON.load` with `safe: false` 1-arg autofix to `JSON.parse` (diagnostic-only for 2+ args or `create_additions`) + guide (`docs/cops/security/json_load.md`).
   - **`Security/IoMethods`:** Flags non-array `IO.popen` calls (skipping array-form `IO.popen(["cmd", arg])`) and dynamic/pipe-prefixed `IO.{read,binread,readlines,foreach,write,binwrite}` calls (skipping static non-pipe literals, `File.*`, and `IO.sysopen`) + guide (`docs/cops/security/io_methods.md`).
-  - **`Rails/SqlInjection` *(PrismCop-native)*:** Flags unsafe string interpolation in ActiveRecord query methods and `Arel.sql` (allowing `quote`, `quote_column_name`, `sanitize_sql*`, `table_name`, and `quoted_table_name`) + guide (`docs/cops/rails/sql_injection.md`).
+  - **`Rails/SqlInjection` _(PrismCop-native)_:** Flags unsafe string interpolation in ActiveRecord query methods and `Arel.sql` (allowing `quote`, `quote_column_name`, `sanitize_sql*`, `table_name`, and `quoted_table_name`) + guide (`docs/cops/rails/sql_injection.md`).
   - **`Lint/SafeNavigationChain`:** Flags unsafe `.method`, binary op, and `[]` calls chained directly after `&.` (with standard `NilClass` / ActiveSupport allowlist) + guide (`docs/cops/lint/safe_navigation_chain.md`).
   - **`Lint/ReturnInVoidContext`:** Flags value-returning `return <expr>` inside `initialize` and setter (`def foo=`) methods (excluding `[]=`, comparisons, `def self.initialize`, lambdas, and nested `def`s) + guide (`docs/cops/lint/return_in_void_context.md`).
   - **`Lint/AmbiguousAssignment`:** Flags `=-`, `=+`, `=*`, `=!` with whitespace before `=` and zero whitespace after `=` across variable/constant/setter writes (including `a.b =-1` and `a[:k] =- 1`, skipping default parameters, spaced assignments, compact `x=-1`, and stabby lambdas `x =-> { 1 }`) + guide (`docs/cops/lint/ambiguous_assignment.md`).
@@ -40,7 +55,7 @@ All notable changes to **PrismCop** will be documented in this file.
   - Added `--format compact` emitting zero-ANSI single-line `<path>:<line>:<col>: <severity>: [<ruleId>] <message>` output (sanitizing embedded newlines, `0` stdout bytes when clean) for coding-agent loops and problem matchers.
 - **4 New High-Signal Version-Gated Cops (73 Total Cops across 11 Departments: 72 Rules + `Lint/Syntax`):**
   - **`Rails/PluckInWhere` (`>= 3.2`):** Flags `.pluck(:col)` inside `.where(...)` / `.where.not(...)` / `IN (?)`, with `safe: true` auto-fix to `.select(:col)` only on constant-rooted receiver chains without `&.` or overlapping comments (`safe: false` on local var/method receivers) + guide (`docs/cops/rails/pluck_in_where.md`).
-  - **`Rails/ReversibleMigration` (`db/migrate/**/*.rb` / `ActiveRecord::Migration`):** Flags irreversible `execute`, `change_column`, non-`from:/to:` `change_column_default`, typeless `remove_column`, single-arg `remove_foreign_key`, and blockless `drop_table` inside `def change` + guide (`docs/cops/rails/reversible_migration.md`).
+  - **`Rails/ReversibleMigration` (`db/migrate/**/\*.rb`/`ActiveRecord::Migration`):** Flags irreversible `execute`, `change_column`, non-`from:/to:` `change_column_default`, typeless `remove_column`, single-arg `remove_foreign_key`, and blockless `drop_table`inside`def change` + guide (`docs/cops/rails/reversible_migration.md`).
   - **`Performance/MapCompact` (`>= 2.7`):** Flags `.map`/`.collect` with block or `&:sym` chained with `.compact` with `safe: false` auto-fix to `filter_map` + guide (`docs/cops/performance/map_compact.md`).
   - **`Rails/StrongParametersExpect` (`>= 8.0`):** Flags `params.require(:key).permit(...)` (diagnostic-only) in favor of Rails 8+ `params.expect(key: [...])` + guide (`docs/cops/rails/strong_parameters_expect.md`).
 - **2 New AST Refactoring Actions (`CodeActionKind.RefactorRewrite`):**
@@ -64,7 +79,7 @@ All notable changes to **PrismCop** will be documented in this file.
   - **`Lint/DisableCommentWithoutReason`:** Flags `# prismcop:disable`, `# rubocop:disable`, `# prismcop:todo`, and `# rubocop:todo` comments omitting a `-- <reason>` explanation + guide (`docs/cops/lint/disable_comment_without_reason.md`).
   - **`Rails/FindByOrAssignmentMemoization` (`>= 4.0`):** Flags `@ivar ||= ...find_by(...)` memoization (which re-queries on `nil` results) + guide (`docs/cops/rails/find_by_or_assignment_memoization.md`).
   - **`Rails/RedirectBackOrTo` (`>= 7.0`):** Flags `redirect_back(fallback_location: ...)` with a safe auto-fix to `redirect_back_or_to(...)` (guarded against comments, `**kwargs`, unexpected positional args, and bare hash fallbacks) + guide (`docs/cops/rails/redirect_back_or_to.md`).
-  - **`Rails/MultipleRoutePaths` (`config/routes.rb` & `config/routes/**/*.rb`):** Flags single route calls passing multiple path arguments or multi-element path arrays + guide (`docs/cops/rails/multiple_route_paths.md`).
+  - **`Rails/MultipleRoutePaths` (`config/routes.rb` & `config/routes/**/\*.rb`):** Flags single route calls passing multiple path arguments or multi-element path arrays + guide (`docs/cops/rails/multiple_route_paths.md`).
 - **AST Refactoring Code Action: Toggle `{ ... } ↔ do ... end` (`server/src/refactor/toggleBlockStyle.ts`, `workspaceManager.ts`, `server.ts`):**
   - Added `CodeActionKind.RefactorRewrite` support triggered on block openers, closers, or owning call header lines, with strict Ruby precedence guards (`foo bar { |x| x }`, `a + b.map { |x| x }`, `foo bar do ... end`), comment/heredoc/`begin`/`rescue`/`ensure` checks, and a 120-character single-line limit.
 - **Warm Disk Cache Upgrade Compatibility (`server/src/navigation/diskCache.ts`):**
@@ -77,7 +92,7 @@ All notable changes to **PrismCop** will be documented in this file.
 - **Rails `config/routes.rb` Route Helper Navigation (`server/src/navigation/routesParser.ts`, `diskCache.ts`, `symbolIndex.ts`, `resolver.ts`, `providers.ts`, `references.ts`, `rename.ts`, `workspaceManager.ts`):**
   - Parses `<projectRoot>/config/routes.rb` and static `draw(:name)` / `draw("admin/billing")` files strictly inside `<projectRoot>/config/routes/**/*.rb` (canonical path boundary check, cycle guard, max depth `5`) using `@ruby/prism` WASM—supporting `resources`/`resource` (`only:`, `except:`, `as:`, `path:`, `controller:`, `module:`, `param:`, nested resources, `member`/`collection`), HTTP verb routes (`get`, `post`, `put`, `patch`, `delete`, `match`, `root`, hash-rocket `=>`, `"ctrl#action"` shorthand, `to:`, `controller:`+`action:`, `as:`, `on:`), `namespace`, `scope`, and `constraints`.
   - **Go to Definition (`F12` / `Cmd + Click`):** Jumps from `*_path` / `*_url` helpers directly to the route DSL line in `config/routes.rb` (or drawn route file), giving precedence to explicit local Ruby methods with the same name.
-  - **Hover:** Displays the route helper signature, HTTP verb(s) and URL pattern, clickable controller action link (`[\`Admin::OrdersController#edit\`](...)` when indexed), route file link, and `*PrismCop*` footer.
+  - **Hover:** Displays the route helper signature, HTTP verb(s) and URL pattern, clickable controller action link (`[\`Admin::OrdersController#edit\`](...)`when indexed), route file link, and`_PrismCop_` footer.
   - **Find All References (`Shift + F12`) & Safe Rename Guard (`F2`):** Searches `refsByName` for both `<helperBase>_path` and `<helperBase>_url` (plus route declaration when `includeDeclaration` is enabled), and safely rejects `F2` rename on generated route helpers.
   - **Disk Cache `schemaVersion: 3` & Live Refresh:** Persists compact `routes` and `routeFiles` with strict validation and `stat`-only warm-boot reconciliation; refreshes live when `config/routes.rb` or `config/routes/**/*.rb` is saved, modified, or deleted (even if open or excluded from linting).
 - **`ActiveSupport::Concern` Indexing & Transitive MRO Resolution (`extractor.ts`, `resolver.ts`, `references.ts`, `diskCache.ts`):**
@@ -104,9 +119,9 @@ All notable changes to **PrismCop** will be documented in this file.
 ### Improved
 
 - **Symbol Hover UI Redesign (`server/src/navigation/providers.ts`, `extractor.ts`, `workspaceManager.ts`):**
-  - Added a universal `PrismCop` attribution footer with keyboard hints (`F12` Definition · `Shift+F12` References · *PrismCop*) to every navigation hover popover (single symbol, multi-definition disambiguation, `db/schema.rb` columns, and Rails view/partial targets).
+  - Added a universal `PrismCop` attribution footer with keyboard hints (`F12` Definition · `Shift+F12` References · _PrismCop_) to every navigation hover popover (single symbol, multi-definition disambiguation, `db/schema.rb` columns, and Rails view/partial targets).
   - Added **lazy source body previews** for undocumented single-definition `method`, `singleton_method`, `scope`, and `attr_*` targets (dedented, capped at 6 lines / 320 chars with `# ...` truncation and automatic fence widening), read on demand from live open buffers or disk with zero extra RAM or disk cache overhead.
-  - Added clean **YARD/RDoc tag formatting** (`@param`, `@option`, `@return`, `@raise`, `@author`, `@example`, `@note`, `@deprecated`, `@see`) separated from headers and footers with `---` horizontal rules, plus explicit `(\`private\`)` / `(\`protected\`)` visibility badges.
+  - Added clean **YARD/RDoc tag formatting** (`@param`, `@option`, `@return`, `@raise`, `@author`, `@example`, `@note`, `@deprecated`, `@see`) separated from headers and footers with `---` horizontal rules, plus explicit `(\`private\`)`/`(\`protected\`)` visibility badges.
   - Upgraded **multi-definition hover** (`> 1` matches) with a clear disambiguation header (`#name (N definitions — receiver type unknown)`), deterministic priority ranking (current file → `app/models/` → `app/presenters/` → `app/services/` → `app/controllers/` → `lib/`), and clickable qualified symbol links (`[\`Class#method\`](file:///...#Lline) — relative/path.rb:line`).
 - **Actionable Diagnostic Hover Messages (`server/src/rules/`):**
   - Upgraded terse `"detected."` and vague cop messages (`Style/RedundantReturn`, `Style/FrozenStringLiteralComment`, `Lint/Debugger`, `Lint/EmptyEnsure`, `Lint/FloatComparison`, `Lint/DuplicateHashKey`, `Lint/DuplicateMethods`, `Lint/UnreachableCode`, `Lint/UselessAssignment`, `Lint/Void`, `Layout/TrailingWhitespace`, `Layout/TrailingEmptyLines`, `Performance/Detect`, `Performance/Count`, `Performance/FlatMap`) to clear, actionable **`Problem — Fix`** guidance while preserving clickable `docs/cops/...` mentorship guides.
