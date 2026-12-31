@@ -19,13 +19,16 @@ import { duplicateHashKeyRule } from "./lint/duplicateHashKey.js";
 import { duplicateMethodsRule } from "./lint/duplicateMethods.js";
 import { emptyEnsureRule } from "./lint/emptyEnsure.js";
 import { floatComparisonRule } from "./lint/floatComparison.js";
+import { objectSpaceId2RefRule } from "./lint/objectSpaceId2Ref.js";
 import { predicateReturnRule } from "./lint/predicateReturn.js";
 import { redundantCopDisableDirectiveRule } from "./lint/redundantCopDisableDirective.js";
 import { rescueExceptionRule } from "./lint/rescueException.js";
 import { returnInVoidContextRule } from "./lint/returnInVoidContext.js";
+import { ruby2KeywordsRule } from "./lint/ruby2Keywords.js";
 import { safeNavigationChainRule } from "./lint/safeNavigationChain.js";
 import { shadowingOuterLocalVariableRule } from "./lint/shadowingOuterLocalVariable.js";
 import { suppressedExceptionRule } from "./lint/suppressedException.js";
+import { toSetArgumentsRule } from "./lint/toSetArguments.js";
 import { unreachableCodeRule } from "./lint/unreachableCode.js";
 import { unusedBlockArgumentRule } from "./lint/unusedBlockArgument.js";
 import { unusedMethodArgumentRule } from "./lint/unusedMethodArgument.js";
@@ -116,13 +119,16 @@ export const LINT_RULES: readonly LintRule[] = [
   duplicateMethodsRule,
   emptyEnsureRule,
   floatComparisonRule,
+  objectSpaceId2RefRule,
   predicateReturnRule,
   redundantCopDisableDirectiveRule,
   rescueExceptionRule,
   returnInVoidContextRule,
+  ruby2KeywordsRule,
   safeNavigationChainRule,
   shadowingOuterLocalVariableRule,
   suppressedExceptionRule,
+  toSetArgumentsRule,
   unreachableCodeRule,
   unusedMethodArgumentRule,
   unusedBlockArgumentRule,

@@ -6,7 +6,7 @@ import {
   compareRubyVersions,
   computeRelativePath,
   DEFAULT_TARGET_RUBY_VERSION_PARTS,
-  isErbTemplateFile,
+  isNonRubyTemplateFile,
   isRuleExcludedForFile,
   isWindowsDrivePath,
   normalizePosixPath,
@@ -204,7 +204,7 @@ export class LintEngine {
     config: WorkspaceConfig,
     workspaceRoot?: string
   ): LintOffense[] {
-    if (isErbTemplateFile(filePath)) {
+    if (isNonRubyTemplateFile(filePath)) {
       return [];
     }
 

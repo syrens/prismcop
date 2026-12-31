@@ -24,8 +24,8 @@ import {
   CONFIG_MARKER_FILES,
   DEFAULT_TARGET_RUBY_VERSION,
   findProjectRoot,
-  isErbTemplateFile,
   isFileExcluded,
+  isNonRubyTemplateFile,
   isPathInside,
   isRailsContext,
   loadWorkspaceConfig,
@@ -523,7 +523,7 @@ export class WorkspaceManager {
           effectiveSettings.lintMode,
           effectiveSettings.targetRailsVersion
         ),
-        excluded: isErbTemplateFile(virtualPath),
+        excluded: isNonRubyTemplateFile(virtualPath),
       };
     }
 
@@ -541,7 +541,7 @@ export class WorkspaceManager {
       effectiveSettings.targetRailsVersion
     );
     const excluded =
-      isErbTemplateFile(canonicalFile) ||
+      isNonRubyTemplateFile(canonicalFile) ||
       isFileExcluded(canonicalFile, workspaceRoot, config);
 
     return {
@@ -1164,7 +1164,11 @@ export class WorkspaceManager {
     this.symbolIndex.notifyUserActivity();
     const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
-    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+    if (
+      !effectiveSettings.navigationEnabled ||
+      !workspaceRoot ||
+      isNonRubyTemplateFile(filePath)
+    ) {
       return null;
     }
 
@@ -1222,7 +1226,8 @@ export class WorkspaceManager {
     if (
       !effectiveSettings.navigationEnabled ||
       !effectiveSettings.navigationHoverEnabled ||
-      !workspaceRoot
+      !workspaceRoot ||
+      isNonRubyTemplateFile(filePath)
     ) {
       return null;
     }
@@ -1304,7 +1309,11 @@ export class WorkspaceManager {
     this.symbolIndex.notifyUserActivity();
     const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
-    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+    if (
+      !effectiveSettings.navigationEnabled ||
+      !workspaceRoot ||
+      isNonRubyTemplateFile(filePath)
+    ) {
       return [];
     }
 
@@ -1352,7 +1361,11 @@ export class WorkspaceManager {
     this.symbolIndex.notifyUserActivity();
     const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
-    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+    if (
+      !effectiveSettings.navigationEnabled ||
+      !workspaceRoot ||
+      isNonRubyTemplateFile(filePath)
+    ) {
       return null;
     }
 
@@ -1399,7 +1412,11 @@ export class WorkspaceManager {
     this.symbolIndex.notifyUserActivity();
     const { effectiveSettings, filePath, workspaceRoot, config, excluded } =
       this.prepareDocumentContext(uri);
-    if (!effectiveSettings.navigationEnabled || !workspaceRoot) {
+    if (
+      !effectiveSettings.navigationEnabled ||
+      !workspaceRoot ||
+      isNonRubyTemplateFile(filePath)
+    ) {
       return null;
     }
 
@@ -1572,6 +1589,11 @@ export class WorkspaceManager {
     uri: string,
     liveDoc?: LiveDocumentSnapshot
   ): Promise<DocumentSymbol[]> {
+    const { filePath, config } = this.prepareDocumentContext(uri);
+    if (isNonRubyTemplateFile(filePath)) {
+      this.parsedDocs.delete(uri);
+      return [];
+    }
     const cached = this.parsedDocs.get(uri);
     if (cached && (!liveDoc || cached.version === liveDoc.version)) {
       return buildDocumentSymbols(cached.parsed);
@@ -1580,7 +1602,6 @@ export class WorkspaceManager {
       return [];
     }
 
-    const { filePath, config } = this.prepareDocumentContext(uri);
     const parsed = await parseRuby(liveDoc.text, {
       targetRubyVersion: config.targetRubyVersion,
       filepath: filePath,
@@ -1596,7 +1617,7 @@ export class WorkspaceManager {
     liveDoc?: LiveDocumentSnapshot
   ): CodeAction[] {
     const effectiveSettings = this.getSettings(uri);
-    if (!effectiveSettings.enable || isErbTemplateFile(uriToFilePath(uri))) {
+    if (!effectiveSettings.enable || isNonRubyTemplateFile(uriToFilePath(uri))) {
       this.fixerStore.delete(uri);
       this.parsedDocs.delete(uri);
       return [];

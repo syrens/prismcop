@@ -55,7 +55,7 @@ afterEach(() => {
 describe("PrismCop v0.3.7", () => {
   describe("Total cop count", () => {
     it("ships 72 AST/layout rules (+ Lint/Syntax = 73 total cops)", () => {
-      expect(ALL_RULES).toHaveLength(82);
+      expect(ALL_RULES).toHaveLength(85);
     });
   });
 
@@ -418,7 +418,7 @@ describe("PrismCop v0.3.7", () => {
       expect(sarif.version).toBe("2.1.0");
       const run = sarif.runs[0];
       expect(run.tool.driver.name).toBe("PrismCop");
-      expect(run.tool.driver.version).toBe("0.3.8");
+      expect(run.tool.driver.version).toBe("0.3.9");
 
       const ruleIds = run.tool.driver.rules.map((r: { id: string }) => r.id);
       expect(ruleIds).toEqual([...ruleIds].sort((a, b) => a.localeCompare(b)));

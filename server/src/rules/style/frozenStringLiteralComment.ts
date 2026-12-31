@@ -1,4 +1,5 @@
 import { DiagnosticSeverity } from "vscode-languageserver/node";
+import { isNonRubyTemplateFile } from "../../config.js";
 import type { FixEdit, LintRule } from "../../types.js";
 
 const FROZEN_MAGIC_REGEX =
@@ -6,9 +7,6 @@ const FROZEN_MAGIC_REGEX =
 
 const ENCODING_OR_SHEBANG_REGEX =
   /^(?:#!|#\s*(?:-\*-\s*)?(?:en)?coding\s*[:=])/i;
-
-const NON_RUBY_TEMPLATE_EXT_RE =
-  /\.(?:erb|rhtml|rxml|haml|slim|liquid)$/i;
 
 interface LineInfo {
   startByte: number;
@@ -60,8 +58,8 @@ export const frozenStringLiteralCommentRule: LintRule = {
   nodeTypes: ["ProgramNode"],
   check(_node, ctx) {
     if (
-      NON_RUBY_TEMPLATE_EXT_RE.test(ctx.filePath.trim()) ||
-      NON_RUBY_TEMPLATE_EXT_RE.test(ctx.relativePath.trim())
+      isNonRubyTemplateFile(ctx.filePath) ||
+      isNonRubyTemplateFile(ctx.relativePath)
     ) {
       return;
     }

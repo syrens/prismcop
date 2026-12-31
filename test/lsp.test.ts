@@ -1191,16 +1191,16 @@ describe("onCodeAction (versioned QuickFix + safe/unsafe SourceFixAll)", () => {
     const cfgHandler = customRequests.get("prismcop/effectiveConfig");
     expect(cfgHandler).toBeDefined();
     const report = await cfgHandler!({ uri: fileUri });
-    expect(report.prismcopVersion).toBe("0.3.8");
+    expect(report.prismcopVersion).toBe("0.3.9");
     expect(report.targetRubyVersion).toBe("3.10");
     expect(report.targetRubyVersionSource).toContain("config/rubocop.yml");
     expect(report.targetRailsVersion).toBe("7.10");
     expect(report.targetRailsVersionSource).toContain("config/rubocop.yml");
     expect(report.loadedConfigFiles).toContain("config/rubocop.yml");
     expect(report.loadedConfigFiles).toContain("../.prismcop_todo.yml");
-    expect(report.totalCopCount).toBe(83);
+    expect(report.totalCopCount).toBe(86);
     expect(report.indexStats.schemaVersion).toBe(3);
-    expect(report.formatted).toContain("PrismCop Effective Config (v0.3.8)");
+    expect(report.formatted).toContain("PrismCop Effective Config (v0.3.9)");
     expect(report.formatted).toContain("3.10");
     expect(report.formatted).toContain("7.10");
 

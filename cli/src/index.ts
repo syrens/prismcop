@@ -12,8 +12,8 @@ import {
   computeRelativePath,
   findConfigFile,
   findProjectRoot,
-  isErbTemplateFile,
   isFileExcluded,
+  isNonRubyTemplateFile,
   isPathInside,
   loadWorkspaceConfig,
   normalizePathKey,
@@ -307,7 +307,7 @@ export function parseCliArgs(
 }
 
 function isRubyTargetFile(filePath: string): boolean {
-  if (isErbTemplateFile(filePath)) return false;
+  if (isNonRubyTemplateFile(filePath)) return false;
   const base = path.basename(filePath);
   if (RUBY_BASENAMES.has(base)) return true;
   return RUBY_EXTENSIONS.has(path.extname(base).toLowerCase());
@@ -316,7 +316,7 @@ function isRubyTargetFile(filePath: string): boolean {
 function collectRubyFiles(targetPath: string, results: string[]): void {
   const stats = statSync(targetPath);
   if (stats.isFile()) {
-    if (!isErbTemplateFile(targetPath)) {
+    if (!isNonRubyTemplateFile(targetPath)) {
       results.push(canonicalizePath(targetPath));
     }
     return;
@@ -540,7 +540,7 @@ export async function runCli(
 
   if (opts.stdinFilename) {
     // Cache and worker pool are bypassed for --stdin
-    if (isErbTemplateFile(opts.stdinFilename)) {
+    if (isNonRubyTemplateFile(opts.stdinFilename)) {
       fileReports.push({ path: opts.stdinFilename, offenses: [] });
       io.onStats?.({ cacheHits: 0, cacheMisses: 0, workersUsed: 0 });
     } else {

@@ -60,13 +60,15 @@ export function setPrismLoaderForTests(
 /**
  * Maps Prism's target Ruby version to an explicit grammar version flag.
  * - `<= 3.3` -> `"3.3"` (so `it` inside blocks is parsed as a method call)
- * - `3.4`    -> `"3.4"`
- * - `>= 3.5` -> `"4.0"`
+ * - `< 3.5`  -> `"3.4"`
+ * - `< 4.1`  -> `"4.0"`
+ * - `>= 4.1` -> `"4.1"`
  */
 export function prismVersionForTarget(targetRubyVersion: number): string {
   if (targetRubyVersion <= 3.3) return "3.3";
   if (targetRubyVersion < 3.5) return "3.4";
-  return "4.0";
+  if (targetRubyVersion < 4.1) return "4.0";
+  return "4.1";
 }
 
 /**
